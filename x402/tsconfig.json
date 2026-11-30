@@ -9,5 +9,5 @@
     "lib": ["es2022", "dom", "dom.iterable"],
     "types": ["node"]
   },
-  "files": ["handler.ts", "aerodrome.ts", "local_test.ts"]
+  "files": ["handler.ts", "aerodrome.ts", "local_test.ts", "stonk-note/index.ts"]
 }
