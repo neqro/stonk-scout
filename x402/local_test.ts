@@ -4,6 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import handler from "./handler.ts";
+import { priceFromSqrt, priceFromReserves, clVirtualUsdc, depthForMove } from "./aerodrome.ts";
 
 const fx = (p: string) => readFileSync(new URL(`../tests/fixtures/${p}`, import.meta.url), "utf8");
 const page1 = JSON.parse(fx("stocks_page1.json"));
@@ -25,6 +26,17 @@ Date.now = () => FIXED_NOW;
 function assert(c: unknown, msg: string) {
   if (!c) { console.error("FAIL:", msg); process.exit(1); }
 }
+
+// Aerodrome fiyat matematiği (Python aerodrome.py ile aynı formüller)
+const Q96 = 2n ** 96n;
+assert(Math.abs(priceFromSqrt(Q96, true, 8) - 100) < 1e-9, "sqrt fiyat: parite ×10^(8-6)");
+// NVDA-benzeri: fiyat 136.11 → p_raw = 1/(136.11/100), sqrt = sqrt(p_raw)·2^96 (USDC token0)
+const sqrt136 = BigInt(Math.round(Math.sqrt(100 / 136.11) * 2 ** 96));
+assert(Math.abs(priceFromSqrt(sqrt136, true, 8) - 136.11) < 0.01, "sqrt fiyat: 136.11");
+assert(Math.abs((priceFromReserves(136_110_000n, 100_000_000n, true, 8) ?? 0) - 136.11) < 1e-9, "rezerv fiyatı");
+assert(priceFromReserves(0n, 5n, true, 8) === null, "sıfır rezerv → null");
+assert(Math.abs(clVirtualUsdc(1_000_000_000n, Q96, true) - 1000) < 1e-6, "sanal USDC");
+assert(Math.abs(depthForMove(10000) - 10000 * (Math.sqrt(1.01) - 1)) < 1e-9, "derinlik");
 
 const r1 = await handler(new Request("https://x/stonk-note?ticker=NVDAc"));
 assert(r1.status === 200, "200 bekleniyor");

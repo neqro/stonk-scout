@@ -9,12 +9,14 @@
  * Python paketinin (stonk_scout) mantığının hafif bir TypeScript portu:
  *   GET ?ticker=NVDAc[&format=md|json][&days=7]
  *   → Coinbase Tokenized Stocks API (anahtarsız) + Google News RSS + (varsa) FD /news
- *   → NAV gap (piyasa fiyatı kaynağı henüz yok → status "no_market_price")
+ *   → NAV gap (piyasa fiyatı: Aerodrome USDC havuzu, salt okunur eth_call; bkz. aerodrome.ts)
  *   → puanlanmış, tarihli, kaynaklı not + "Not financial advice, research only".
  *
- * Ortam değişkenleri (isteğe bağlı): FINANCIAL_DATASETS_API_KEY
+ * Ortam değişkenleri (isteğe bağlı): FINANCIAL_DATASETS_API_KEY, STONK_SCOUT_BASE_RPC
  * Yerel deneme: `node --experimental-strip-types x402/local_test.ts`
  */
+
+import { aerodromePrice, DEFAULT_BASE_RPC } from "./aerodrome.ts";
 
 const CB_URL = "https://api.coinbase.com/v1/tokenized-stocks";
 const FD_URL = "https://api.financialdatasets.ai";
@@ -152,18 +154,30 @@ export function score(items: Evidence[], nowMs: number): Scored[] {
   return out.sort((a, b) => b.score - a.score);
 }
 
-function navGap(t: Token, nowMs: number) {
+async function navGap(t: Token, nowMs: number) {
   const nav = t.nav_price ?? null;
   const at = t.nav_price_updated_at ?? null;
   const ageH = at ? (nowMs - Date.parse(at)) / 3.6e6 : null;
-  return {
+  const base = {
     nav_price: nav,
     nav_updated_at: at,
     nav_age_hours: ageH === null ? null : Math.round(ageH * 10) / 10,
     nav_stale: ageH === null || ageH > 72,
-    market_price: null, // TODO: Aerodrome havuzundan salt okunur eth_call
-    premium_pct: null,
-    status: nav === null ? "no_nav" : "no_market_price",
+  };
+  if (nav === null) return { ...base, market_price: null, premium_pct: null, status: "no_nav", market_note: "API bu token için nav_price vermiyor" };
+  const rpcUrl = (globalThis as any).process?.env?.STONK_SCOUT_BASE_RPC || DEFAULT_BASE_RPC;
+  const { quote, note } = await aerodromePrice(t.contract_address, 8, rpcUrl);
+  if (!quote) return { ...base, market_price: null, premium_pct: null, status: "no_market_price", market_note: note };
+  return {
+    ...base,
+    market_price: quote.price,
+    market_source: `aerodrome:${quote.pool}`,
+    market_as_of: new Date(quote.timestamp * 1000).toISOString(),
+    market_liquidity_usd: quote.tvlUsd,
+    market_depth_1pct_usd: quote.depth1pctUsd,
+    premium_pct: Math.round(((quote.price - nav) / nav) * 100 * 100) / 100,
+    status: "ok",
+    market_note: quote.note,
   };
 }
 
@@ -175,7 +189,7 @@ function toMarkdown(note: any): string {
     `# ${t.symbol} — ${t.name}: araştırma notu`, "", `> **${DISCLAIMER}**`, "",
     `- Oluşturulma: ${note.generated_at}`,
     `- Dayanak: ${t.underlying_ticker} · ISIN ${t.isin ?? "—"} · Kontrat \`${t.contract_address}\``,
-    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Prim/iskonto: n/a (${g.status})`, "",
+    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Piyasa: ${g.market_price ?? "—"} · Prim/iskonto: ${g.premium_pct === null || g.premium_pct === undefined ? `n/a (${g.status})` : `${g.premium_pct > 0 ? "+" : ""}${g.premium_pct}%`}`, "",
     "| # | Tarih (UTC) | Başlık | Kaynak | Puan | Etiketler |", "|---|---|---|---|---|---|", ...rows, "",
     ...note.warnings.map((w: string) => `- ⚠️ ${w}`), "", `_${DISCLAIMER}_`,
   ].join("\n");
@@ -200,7 +214,9 @@ export default async function handler(req: Request): Promise<Response> {
     const nowMs = Date.now();
     const sinceMs = nowMs - days * 864e5;
     const ticker = underlying(t.symbol);
-    const warnings: string[] = ["Piyasa fiyatı kaynağı henüz yok: NAV gap hesaplanmadı."];
+    const warnings: string[] = [];
+    const gap = await navGap(t, nowMs);
+    if (gap.status !== "ok") warnings.push(`NAV gap: ${gap.market_note}`);
     const results = await Promise.allSettled([googleNews(t.name, ticker, days, sinceMs), fdNews(ticker, sinceMs)]);
     const evidence: Evidence[] = [];
     const seen = new Set<string>();
@@ -215,7 +231,7 @@ export default async function handler(req: Request): Promise<Response> {
       generated_at: new Date(nowMs).toISOString(),
       lookback_days: days,
       token: { ...t, underlying_ticker: ticker },
-      nav_gap: navGap(t, nowMs),
+      nav_gap: gap,
       evidence: score(evidence, nowMs),
       sources: [CB_URL, `https://basescan.org/token/${t.contract_address}`],
       warnings,

@@ -23,7 +23,7 @@
           "properties": {
             "generated_at": {"type": "string", "description": "ISO 8601 UTC"},
             "token": {"type": "object", "description": "Coinbase tokenized-stock record (contract, ISIN, multiplier, nav_price)"},
-            "nav_gap": {"type": "object", "description": "NAV vs market price premium/discount (market price pending)"},
+            "nav_gap": {"type": "object", "description": "NAV vs Aerodrome market price premium/discount (read-only eth_call; status ok | no_nav | no_market_price)"},
             "evidence": {"type": "array", "description": "Dated, sourced items with novelty/impact/score"},
             "disclaimer": {"type": "string"}
           }

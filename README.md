@@ -154,7 +154,8 @@ cd x402 && npm test                                      # TS handler duman test
   $1k alışta ≈ +%12, satışta ≈ −%59 etki); not, %1 derinlik < $1k ise uyarı ekler. %1 derinlik CL'de aktif
   tick likiditesiyle tahmindir (tick geçişi yok); gerçek etki için quoter sonuçlarına bakın.
 - **Yalnızca USDC çiftleri**: WETH/cbBTC vb. karşılıklı havuzlar ve diğer DEX'ler (Uniswap v3/v4) taranmıyor.
-- **TS handler'da Aerodrome yok**: `x402/handler.ts` hâlâ `no_market_price` döndürür; Python mantığı port edilmeli.
+- **TS handler'da quoter yok**: `x402/handler.ts` artık Aerodrome spot fiyatı + TVL + %1 derinlik okur
+  (`x402/aerodrome.ts`, salt okunur eth_call); $100/$1k quoter etkisi Python'da kalır.
 - **Kurumsal işlemler** yavaş: publicnode 50k blok sınırı yüzünden 14 gün ≈ 121 log isteği; tüm 415 token için toplu tarama/önbellek gerekli. TS handler'da henüz yok.
 - **Puanlayıcı sezgisel**: anahtar kelime tabanlı; yanlış pozitifler olabilir (ör. "Forecast 2027" → `guidance`). Yön/duygu analizi yok.
 - **Google News RSS**: bağlantılar `news.google.com` yönlendirmeleri; tam metin okunmuyor; ticari kullanım koşulları kısıtlı.
