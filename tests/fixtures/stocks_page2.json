@@ -1,0 +1,32 @@
+{
+ "tokens": [
+  {
+   "contract_address": "0xb20000000000000000000024170488e788CBbCb4",
+   "symbol": "BRK.Bc",
+   "name": "Berkshire Hathaway Inc. Class B",
+   "decimals": 8,
+   "icon_url": "https://metadata.coinbase.com/equity_icons/bbc3f19dc7938d050ec626ee066c73a804097ebe8faaf9cc0151b06fc84ea467.png",
+   "total_supply": 251.16992071,
+   "isin": "US0846707026",
+   "multiplier": 1,
+   "description": "About Berkshire Hathaway Inc. Class B (Coinbase Tokenized Stock) (BRK.Bc)\n\nBerkshire Hathaway Inc. Class B (Coinbase Tok",
+   "first_mint_date": "2026-11-16T18:01:26Z",
+   "adgm_isin": "AE000A4AXRD6"
+  },
+  {
+   "contract_address": "0xb2000000000000000000001e800a7f5189430cD0",
+   "symbol": "TSLAc",
+   "name": "Tesla Inc.",
+   "decimals": 8,
+   "icon_url": "https://metadata.coinbase.com/equity_icons/a3b67028295d0e9fa3182c867b8a9afed5ebcbd8c012de3a46e160ae5e490980.png",
+   "total_supply": 6558.74406136,
+   "isin": "US88160R1014",
+   "multiplier": 1,
+   "nav_price": 361.995,
+   "nav_price_updated_at": "2026-11-23T09:38:08Z",
+   "description": "About Tesla Inc. (Coinbase Tokenized Stock) (TSLAc)\n\nTesla Inc. (Coinbase Tokenized Stock) is an onchain certificate tha",
+   "first_mint_date": "2026-09-03T18:16:27Z",
+   "adgm_isin": "AE000A4AWG09"
+  }
+ ]
+}

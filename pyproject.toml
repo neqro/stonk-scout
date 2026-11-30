@@ -1,0 +1,18 @@
+[project]
+name = "stonk-scout"
+version = "0.1.0"
+description = "Coinbase tokenize hisseleri (Base) için zincir dışı, salt okunur araştırma notu ajanı"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+stonk-scout = "stonk_scout.cli:main"
+
+[tool.setuptools]
+packages = ["stonk_scout"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

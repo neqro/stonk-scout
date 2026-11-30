@@ -1,0 +1,33 @@
+{
+ "tokens": [
+  {
+   "contract_address": "0xb20000000000000000000078ee7ce2fE4908108C",
+   "symbol": "NVDAc",
+   "name": "NVIDIA Corporation",
+   "decimals": 8,
+   "icon_url": "https://metadata.coinbase.com/equity_icons/1fee9b7a44e800d438dd9d96c3283e05784c925c2c871a48ff735950740b551a.png",
+   "total_supply": 65717.74846938,
+   "isin": "US67066G1040",
+   "multiplier": 1.0005379395763694,
+   "nav_price": 136.04814633,
+   "nav_price_updated_at": "2026-11-23T09:45:16Z",
+   "description": "About NVIDIA Corporation (Coinbase Tokenized Stock) (NVDAc)\n\nNVIDIA Corporation (Coinbase Tokenized Stock) is an onchain",
+   "first_mint_date": "2026-08-12T12:40:59Z",
+   "adgm_isin": "AE000A4AV8A0"
+  },
+  {
+   "contract_address": "0xb20000000000000000000006f910a0e7BBD3c168",
+   "symbol": "APPc",
+   "name": "AppLovin Corporation",
+   "decimals": 8,
+   "icon_url": "https://metadata.coinbase.com/equity_icons/1ae0f31ce639d549c9300876c0123f85055a180a7410c8e5f6921bac36aad99f.png",
+   "total_supply": 66.01157522,
+   "isin": "US03831W1080",
+   "multiplier": 1,
+   "description": "About AppLovin Corporation (Coinbase Tokenized Stock) (APPc)\n\nAppLovin Corporation (Coinbase Tokenized Stock) is an onch",
+   "first_mint_date": "2026-10-23T14:02:09Z",
+   "adgm_isin": "AE000A4AXWZ9"
+  }
+ ],
+ "next_page_token": "PAGE2"
+}

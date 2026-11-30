@@ -1,0 +1,10 @@
+{
+  "name": "stonk-scout-x402",
+  "private": true,
+  "type": "module",
+  "description": "Bankr x402 Cloud handler taslağı (deploy edilmedi). Bağımlılık yok.",
+  "scripts": {
+    "test": "node --experimental-strip-types local_test.ts",
+    "typecheck": "tsc --noEmit -p ."
+  }
+}

@@ -1,0 +1,3 @@
+# Çalışma zamanı: yalnızca Python 3.10+ standart kütüphanesi (urllib, xml, json). Dış bağımlılık yok.
+# Geliştirme / test:
+pytest>=8

@@ -1,0 +1,34 @@
+{
+  "network": "base",
+  "currency": "USDC",
+  "services": {
+    "stonk-note": {
+      "description": "Dated, sourced research note for a Coinbase tokenized stock on Base (e.g. NVDAc): news evidence scored for novelty + impact, Chainlink NAV reference. Not financial advice, research only.",
+      "price": "0.01",
+      "methods": ["GET"],
+      "category": "finance",
+      "tags": ["tokenized-stocks", "base", "research", "nav"],
+      "schema": {
+        "input": {
+          "type": "object",
+          "properties": {
+            "ticker": {"type": "string", "description": "Tokenized stock symbol, case-sensitive (e.g. 'NVDAc') or Base contract address"},
+            "format": {"type": "string", "enum": ["json", "md"], "description": "Response format (default json)"},
+            "days": {"type": "integer", "description": "Evidence lookback in days, 1-30 (default 7)"}
+          },
+          "required": ["ticker"]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "generated_at": {"type": "string", "description": "ISO 8601 UTC"},
+            "token": {"type": "object", "description": "Coinbase tokenized-stock record (contract, ISIN, multiplier, nav_price)"},
+            "nav_gap": {"type": "object", "description": "NAV vs market price premium/discount (market price pending)"},
+            "evidence": {"type": "array", "description": "Dated, sourced items with novelty/impact/score"},
+            "disclaimer": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

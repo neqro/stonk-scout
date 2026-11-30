@@ -1,0 +1,9 @@
+{
+ "contract_address": "0xb20000000000000000000078ee7ce2fE4908108C",
+ "name": "NVIDIA Corporation",
+ "symbol": "NVDAc",
+ "image": "https://api.coinbase.com/v1/tokenized-stocks/images/NVDAc.png",
+ "prospectus_url": "https://api.coinbase.com/v1/tokenized-stocks/prospectus/NVDAc.pdf",
+ "description": "About NVIDIA Corporation (Coinbase Tokenized Stock) (NVDAc)\n\nNVIDIA Corporation (Coinbase Tokenized Stock) is an onchain",
+ "adgm_isin": "AE000A4AV8A0"
+}
