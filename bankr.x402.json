@@ -3,7 +3,7 @@
   "currency": "USDC",
   "services": {
     "stonk-note": {
-      "description": "Dated, sourced research note for a Coinbase tokenized stock on Base (e.g. NVDAc): news evidence scored for novelty + impact, Chainlink NAV reference. Not financial advice, research only.",
+      "description": "Dated, sourced research note for a Coinbase tokenized stock on Base (e.g. NVDAc): live NAV gap vs Aerodrome market price (premium/discount, pool TVL and 1% depth), news evidence scored for novelty + impact, Chainlink NAV reference. Not financial advice, research only.",
       "price": "0.01",
       "methods": ["GET"],
       "category": "finance",
