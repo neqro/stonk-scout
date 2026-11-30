@@ -2,49 +2,50 @@
 
 **Base Stocks Maxxing — Agentic Stock Finance track**
 
-Coinbase'in Base üzerindeki tokenize hisseleri (`NVDAc`, `AAPLc`, `ANTc` … — sondaki küçük `c`) için
-**tarihli ve kaynaklı araştırma notu** üreten zincir dışı bir ajan. Her not; token kimliğini, Chainlink
-tabanlı NAV referansını, NAV ile piyasa fiyatı arasındaki prim/iskontoyu (NAV gap) ve yenilik + etki
-puanıyla sıralanmış haber kanıtlarını içerir.
+An off-chain agent that produces **dated, sourced research notes** for Coinbase's tokenized stocks on Base
+(`NVDAc`, `AAPLc`, `ANTc` … — note the trailing lowercase `c`). Each note includes the token identity, the
+Chainlink-based NAV reference, the premium/discount between NAV and market price (NAV gap), and news evidence
+ranked by novelty + impact score.
 
-> **Not financial advice, research only.** Bu paket yatırım tavsiyesi vermez; yön/fiyat tahmini yapmaz.
+> **Not financial advice, research only.** This package gives no investment advice and makes no directional or price predictions.
 
-## Güvenlik sınırı (şimdilik)
+## Safety boundary (for now)
 
-- ✅ Yalnızca **salt okunur HTTP GET**: Coinbase Tokenized Stocks API, Google News RSS, Financial Datasets.
-- ✅ Base JSON-RPC (varsayılan `https://mainnet.base.org`, `STONK_SCOUT_BASE_RPC` ile değişir): yalnızca
+- ✅ **Read-only HTTP GET only**: Coinbase Tokenized Stocks API, Google News RSS, Financial Datasets.
+- ✅ Base JSON-RPC (default `https://mainnet.base.org`, override with `STONK_SCOUT_BASE_RPC`): only
   `eth_call`, `eth_getBlockByNumber`, `eth_blockNumber`, `eth_chainId`, `eth_getCode`, `eth_getLogs`.
-  Diğer her yöntem (`eth_sendRawTransaction`, `eth_sign*`, `personal_*`, `wallet_*` …) istemci tarafında
-  reddedilir (`rpc.ReadOnlyViolation`); `eth_call` yalnızca `to` + `data` taşır (`from`/`value` yok).
-- ❌ Cüzdan yok, özel anahtar yok, imza yok, zincir üstü işlem yok, x402 ödemesi yok, deploy yok.
-- Financial Datasets anahtarlı uçları `402 Payment Required` dönerse paket **ödeme denemez**, kaynağı atlar.
+  Every other method (`eth_sendRawTransaction`, `eth_sign*`, `personal_*`, `wallet_*` …) is rejected
+  client-side (`rpc.ReadOnlyViolation`); `eth_call` carries only `to` + `data` (no `from`/`value`).
+- ❌ No wallet, no private keys, no signatures, no on-chain transactions, no x402 payments, no deploy.
+- If a keyed Financial Datasets endpoint returns `402 Payment Required`, the package **does not attempt
+  payment**; it skips that source.
 
-## Hızlı başlangıç
+## Quick start
 
 ```bash
 cd stonk-scout
-python -m stonk_scout note NVDAc --dry-run              # markdown not (stdout), fiyat: Aerodrome
-python -m stonk_scout gap NVDAc AAPLc TSLAc INTCc       # NAV vs Aerodrome tablosu (+ likidite, $1k etki)
-python -m stonk_scout note NVDAc --price-source none     # piyasa fiyatı okumadan
+python -m stonk_scout note NVDAc --dry-run              # markdown note (stdout), price: Aerodrome
+python -m stonk_scout gap NVDAc AAPLc TSLAc INTCc       # NAV vs Aerodrome table (+ liquidity, $1k impact)
+python -m stonk_scout note NVDAc --price-source none     # without reading a market price
 python -m stonk_scout note NVDAc --dry-run --format json --out ../work/notes
-python -m stonk_scout note NVDAc --price-fixture tests/fixtures/prices.json   # stub fiyatla NAV gap demosu
-python -m stonk_scout actions NVDAc AAPLc --days 14     # zincir üstü kurumsal işlemler (Announcement logları)
-python -m stonk_scout note NVDAc --actions-days 0       # kurumsal işlem bölümü kapalı (daha hızlı)
-python -m stonk_scout list --limit 20                   # tüm tokenize hisseler + NAV
-pip install pytest && python -m pytest -q               # testler (ağ kapalı)
-cd x402 && npm test                                      # TS handler duman testi (node 22+, ağ kapalı)
+python -m stonk_scout note NVDAc --price-fixture tests/fixtures/prices.json   # NAV gap demo with stub price
+python -m stonk_scout actions NVDAc AAPLc --days 14     # on-chain corporate actions (Announcement logs)
+python -m stonk_scout note NVDAc --actions-days 0       # corporate-actions section off (faster)
+python -m stonk_scout list --limit 20                   # all tokenized stocks + NAV
+pip install pytest && python -m pytest -q               # tests (network off)
+cd x402 && npm test                                      # TS handler smoke test (node 22+, network off)
 ```
 
-İsteğe bağlı ortam değişkenleri:
+Optional environment variables:
 
-| Değişken | Etkisi |
+| Variable | Effect |
 |---|---|
-| `FINANCIAL_DATASETS_API_KEY` | FD `/news` kanıt kaynağını ve (dry-run dışı) `/prices/snapshot` çapraz kontrolünü açar |
-| `STONK_SCOUT_CACHE` | Disk önbellek dizini (varsayılan `~/.cache/stonk_scout`, TTL 5 dk) |
-| `STONK_SCOUT_BASE_RPC` | Base JSON-RPC URL'si (varsayılan `https://mainnet.base.org`, ~25 istek/sn sınırı) |
-| `STONK_SCOUT_LOGS_RPC` | `eth_getLogs` için RPC (varsayılan `https://base-rpc.publicnode.com`: ≤50k blok aralık, ≤10 adres, adres zorunlu, eski bloklar arşiv token'ı ister) |
+| `FINANCIAL_DATASETS_API_KEY` | Enables the FD `/news` evidence source and (outside dry-run) the `/prices/snapshot` cross-check |
+| `STONK_SCOUT_CACHE` | Disk cache directory (default `~/.cache/stonk_scout`, TTL 5 min) |
+| `STONK_SCOUT_BASE_RPC` | Base JSON-RPC URL (default `https://mainnet.base.org`, ~25 req/s limit) |
+| `STONK_SCOUT_LOGS_RPC` | RPC for `eth_getLogs` (default `https://base-rpc.publicnode.com`: ≤50k block range, ≤10 addresses, address required, old blocks need an archive token) |
 
-## Mimari
+## Architecture
 
 ```
                 ┌──────────────────────────┐
@@ -54,111 +55,118 @@ cd x402 && npm test                                      # TS handler duman test
         ▼                  ▼                    ▼                     ▼
  stocks_client.py     evidence.py           nav_gap.py            scorer.py
  Coinbase API         EvidenceSource ABC    PriceSource ABC       novelty × impact
- (liste, metadata,    ├ GoogleNewsRSS       ├ Stub / Fixture      (yarı ömür, tekrar
-  corporate action)   ├ FD /news (anahtar)  ├ Aerodrome (varsayılan)cezası, olay türü,
-                      └ FD /tokenized-stocks└ FD underlying×mult   kaynak güvenilirliği)
-                         (ücretsiz)
+ (list, metadata,    ├ GoogleNewsRSS       ├ Stub / Fixture      (half-life, duplicate
+  corporate action)   ├ FD /news (keyed)    ├ Aerodrome (default) penalty, event type,
+                      └ FD /tokenized-stocks└ FD underlying×mult   source reliability)
+                         (free)
                            │
-                    http.py: stdlib urllib GET + TTL önbellek (testlerde FakeHttp)
-                    rpc.py + aerodrome.py: salt okunur Base eth_call (testlerde FakeRpcTransport)
+                    http.py: stdlib urllib GET + TTL cache (FakeHttp in tests)
+                    rpc.py + aerodrome.py: read-only Base eth_call (FakeRpcTransport in tests)
 
- x402/handler.ts — aynı akışın Bankr x402 Cloud için TypeScript portu (Request → Response)
- bankr.x402.json — servis yapılandırma taslağı (fiyat 0.01 USDC, şema)
+ x402/handler.ts — TypeScript port of the same flow for Bankr x402 Cloud (Request → Response)
+ x402/aerodrome.ts — dependency-free TS port of aerodrome.py (read-only eth_call)
+ x402/stonk-note/index.ts — single-file deploy bundle (handler + aerodrome inlined)
+ bankr.x402.json — service config draft (price 0.01 USDC, schema)
 ```
 
-### Bileşenler
+### Components
 
-| Dosya | Görev |
+| File | Role |
 |---|---|
-| `stonk_scout/stocks_client.py` | `https://api.coinbase.com/v1/tokenized-stocks` istemcisi. `TokenizedStock` dataclass (contract_address, symbol, name, isin, multiplier, total_supply, nav_price, nav_price_updated_at, adgm_isin, …), sayfalama (`page_size`/`page_token`), `/metadata/{ticker}`, `/corporate-actions/{uuid}`, `/total-supply/{addr}`, `/chains`, önbellek. |
-| `stonk_scout/evidence.py` | `Evidence` + `EvidenceSource` arayüzü; `GoogleNewsRSSSource`; `FinancialDatasetsClient` (`/tokenized-stocks` ücretsiz; `/news`, `/prices/snapshot` anahtarlı, yoksa zarifçe atlar); `collect_evidence` (tekilleştirme, hata toleransı). |
-| `stonk_scout/nav_gap.py` | `prim_% = (piyasa − NAV) / NAV × 100`; NAV bayatlık kontrolü (varsayılan 72 sa); `PriceSource` ABC + `StubPriceSource`, `FixturePriceSource`, `AerodromePriceSource` (varsayılan; en derin Aerodrome USDC havuzunun spot fiyatı + TVL, %1 derinlik, $100/$1k alış-satış etkisi), `UnderlyingImpliedPriceSource`. |
-| `stonk_scout/rpc.py` | Salt okunur JSON-RPC istemcisi (yöntem beyaz listesi, toplu istek, `-32007` hız sınırında yeniden deneme) + elle ABI kodlama/çözme. |
-| `stonk_scout/aerodrome.py` | Havuz keşfi (`getPool` × 3 Slipstream fabrikası × tüm tick spacing'ler + v2 volatile/stable), `slot0`/`liquidity`/`getReserves`/`balanceOf` okuma, ondalık ayarlı fiyat, boş havuz eleme, quoter simülasyonu. |
-| `stonk_scout/corporate_actions.py` | Token kontratının `Announcement(address indexed,string id,string description,string uri)` loglarını 50k blokluk parçalarla salt okunur tarar; başlangıç bloğu zaman damgasına göre ikili aramayla bulunur; aynı UUID'li duyuruları birleştirir, `/corporate-actions/{uuid}`'den durum + multiplier önce/sonra okur. Bekleyen işlem nota uyarı ekler. |
-| `stonk_scout/scorer.py` | Deterministik sezgisel puan: `score = 0.4·novelty + 0.6·impact`. |
-| `stonk_scout/note.py` | `ResearchNote` → Markdown/JSON (şema `stonk_scout.note/v1`), kaynak listesi, uyarılar, ibare. |
-| `stonk_scout/cli.py` | `note <SYM> [--dry-run] [--format md|json] [--out DIR] [--price-source aerodrome|underlying|none] [--rpc-url] [--min-tvl] [--actions-days N] [--logs-rpc]`, `gap <SYM…>`, `actions <SYM…> [--days N]`, `list` |
-| `x402/handler.ts` | Bankr x402 Cloud handler taslağı (`?ticker=NVDAc&format=json|md&days=7`). **Deploy edilmedi.** |
-| `tests/` | 88 pytest testi (kurumsal işlemler: kaydedilmiş GOOGLc temettü logları `fixtures/logs_googl_announcement.json` + `FakeLogsTransport`); tüm HTTP `FakeHttp`, tüm RPC `FakeRpcTransport` (2026-11-23 Base mainnet'ten kaydedilmiş `fixtures/rpc_aerodrome.json`) ile taklit, `socket` engelli. Seçiciler testte saf-Python keccak256 ile yeniden doğrulanır. |
+| `stonk_scout/stocks_client.py` | Client for `https://api.coinbase.com/v1/tokenized-stocks`. `TokenizedStock` dataclass (contract_address, symbol, name, isin, multiplier, total_supply, nav_price, nav_price_updated_at, adgm_isin, …), pagination (`page_size`/`page_token`), `/metadata/{ticker}`, `/corporate-actions/{uuid}`, `/total-supply/{addr}`, `/chains`, cache. |
+| `stonk_scout/evidence.py` | `Evidence` + `EvidenceSource` interface; `GoogleNewsRSSSource`; `FinancialDatasetsClient` (`/tokenized-stocks` free; `/news`, `/prices/snapshot` keyed, skipped gracefully without a key); `collect_evidence` (dedup, fault tolerance). |
+| `stonk_scout/nav_gap.py` | `premium_% = (market − NAV) / NAV × 100`; NAV staleness check (default 72 h); `PriceSource` ABC + `StubPriceSource`, `FixturePriceSource`, `AerodromePriceSource` (default; spot price of the deepest Aerodrome USDC pool + TVL, 1% depth, $100/$1k buy/sell impact), `UnderlyingImpliedPriceSource`. |
+| `stonk_scout/rpc.py` | Read-only JSON-RPC client (method whitelist, batched requests, retry on `-32007` rate limit) + hand-rolled ABI encode/decode. |
+| `stonk_scout/aerodrome.py` | Pool discovery (`getPool` × 3 Slipstream factories × all tick spacings + v2 volatile/stable), `slot0`/`liquidity`/`getReserves`/`balanceOf` reads, decimal-adjusted price, empty-pool elimination, quoter simulation. |
+| `stonk_scout/corporate_actions.py` | Read-only scan of the token contract's `Announcement(address indexed,string id,string description,string uri)` logs in 50k-block chunks; start block found by binary search on timestamp; merges announcements sharing a UUID, reads status + multiplier before/after from `/corporate-actions/{uuid}`. A pending action adds a warning to the note. |
+| `stonk_scout/scorer.py` | Deterministic heuristic score: `score = 0.4·novelty + 0.6·impact`. |
+| `stonk_scout/note.py` | `ResearchNote` → Markdown/JSON (schema `stonk_scout.note/v1`), source list, warnings, disclaimer. |
+| `stonk_scout/cli.py` | `note <SYM> [--dry-run] [--format md\|json] [--out DIR] [--price-source aerodrome\|underlying\|none] [--rpc-url] [--min-tvl] [--actions-days N] [--logs-rpc]`, `gap <SYM…>`, `actions <SYM…> [--days N]`, `list` |
+| `x402/handler.ts` | Bankr x402 Cloud handler draft (`?ticker=NVDAc&format=json\|md&days=7`). **Not deployed.** |
+| `tests/` | 88 pytest tests (corporate actions: recorded GOOGLc dividend logs `fixtures/logs_googl_announcement.json` + `FakeLogsTransport`); all HTTP via `FakeHttp`, all RPC via `FakeRpcTransport` (recorded 2026-11-23 from Base mainnet, `fixtures/rpc_aerodrome.json`), `socket` blocked. Selectors re-verified in tests with a pure-Python keccak256. |
 
-### Doğrulanan zincir üstü gerçekler (2026-11-23, salt okunur eth_call)
+### Verified on-chain facts (2026-11-23, read-only eth_call)
 
-- **NAV birimi = token başına.** Base dokümanı: besleme "underlying price × multiplier" yayınlar
-  (Token Price = Underlying × Multiplier). API `nav_price` zincir üstü Chainlink `latestRoundData()` ile birebir
-  aynı (NVDA 136.11318129, AAPL 347.90525373, SNDK 680.84). Belirleyici örnek SNDKc: 8:1 split sonrası
-  `multiplier()` = 8.0, `nav_price` 680.84 ≈ SNDK ~$85 × 8, Aerodrome havuz fiyatı ~677–679. Multiplier ikinci kez
-  uygulanmaz; havuz fiyatı da token başınadır.
-- B20 token'ları precompile (bytecode yok), `decimals()` = 8. Base USDC 6 ondalık; adres sırası gereği USDC
-  hep `token0`, hisse `token1`.
-- Aerodrome fabrikaları: v2 `0x420DD381b31aEf6683db6B902084cB0FFECe40Da`; Slipstream `0x5e7BB104…809A` (initial),
-  `0xaDe65c38…716a` (gauge caps), `0xf8f2eB49…61Ef` (gauges v3; hisse havuzlarının tamamı burada, ağırlıkla tick spacing 10).
-  Kaynak: github.com/aerodrome-finance/contracts ve /slipstream README'leri.
+- **NAV unit = per token.** Per Base docs, the feed publishes "underlying price × multiplier"
+  (Token Price = Underlying × Multiplier). API `nav_price` matches the on-chain Chainlink
+  `latestRoundData()` exactly (NVDA 136.11318129, AAPL 347.90525373, SNDK 680.84). Decisive example SNDKc:
+  after an 8:1 split `multiplier()` = 8.0, `nav_price` 680.84 ≈ SNDK ~$85 × 8, Aerodrome pool price ~677–679.
+  The multiplier is NOT applied twice; the pool price is also per token.
+- B20 tokens are precompiles (no bytecode), `decimals()` = 8. Base USDC has 6 decimals; by address
+  ordering USDC is always `token0`, the stock `token1`.
+- Aerodrome factories: v2 `0x420DD381b31aEf6683db6B902084cB0FFECe40Da`; Slipstream `0x5e7BB104…809A` (initial),
+  `0xaDe65c38…716a` (gauge caps), `0xf8f2eB49…61Ef` (gauges v3; all stock pools are here, mostly tick spacing 10).
+  Source: github.com/aerodrome-finance/contracts and /slipstream READMEs.
 
-### Kurumsal işlem olayları (2026-11-24, salt okunur eth_getLogs)
+### Corporate-action events (2026-11-24, read-only eth_getLogs)
 
 - `Announcement(address indexed announcer, string id, string description, string uri)` topic0 `0xccebf821…13f7`.
-  Bir işlem genelde iki duyuru üretir (kısa id veya `<uuid>:pre`, ardından uuid); hepsi aynı `uri`'yi taşır.
-- `MultiplierUpdated(uint256)` topic0 `0x4dbe4840…` (yeni multiplier × 1e18; GOOGLc'de API `multiplier_after` ile birebir).
-- `0x96d64daf…` tek `string id` taşıyan, adı doğrulanmamış bir olay.
-- Base blok hızı değişken: 2026-09'dan bu yana ortalama ≈1,7, son 1M blokta ≈5 blok/sn → 14 gün ≈ 6M blok ≈ 121 getLogs (publicnode'da 7–40 sn).
-- Canlı örnek: NVDAc Cash Dividend 2026-11-19 01:36 UTC duyuruldu (henüz uygulanmadı); AAPLc Cash Dividend 2026-11-12 uygulandı, multiplier 1.0 → 1.00050.
+  One action usually emits two announcements (short id or `<uuid>:pre`, then the uuid); all carry the same `uri`.
+- `MultiplierUpdated(uint256)` topic0 `0x4dbe4840…` (new multiplier × 1e18; matches API `multiplier_after` for GOOGLc).
+- `0x96d64daf…` — an unverified event carrying a single `string id`.
+- Base block rate varies: ≈1.7 blocks/s on average since 2026-09, ≈5 blocks/s over the last 1M blocks →
+  14 days ≈ 6M blocks ≈ 121 getLogs calls (7–40 s on publicnode).
+- Live example: NVDAc Cash Dividend announced 2026-11-19 01:36 UTC (not yet applied); AAPLc Cash Dividend
+  applied 2026-11-12, multiplier 1.0 → 1.00050.
 
-### Doğrulanan API gerçekleri (2026-11-23, curl)
+### Verified API facts (2026-11-23, curl)
 
-- Liste kaydı alanları: `contract_address, symbol, name, decimals, icon_url, total_supply, isin, multiplier,
+- List record fields: `contract_address, symbol, name, decimals, icon_url, total_supply, isin, multiplier,
   nav_price, nav_price_updated_at, description, first_mint_date, adgm_isin`.
-- **NAV/Chainlink referans alanı = `nav_price`** (+ `nav_price_updated_at`). Base dokümanı: Chainlink
-  beslemesinden okunan total-return referans değeri, canlı alış/satış fiyatı değil. Besleme 24/5, hafta sonu
-  son kapanışı tutar, kurumsal işlemde donar.
-- Toplam **415** kayıt (varsayılan sayfa 100 → `next_page_token`; `page_size=1000` tek seferde verir).
-  `docs/research.md`'deki "100 kayıt" bilgisi eskidi. **87 kayıtta `nav_price` yok** → not `no_nav` durumunu gösterir.
-- `/corporate-actions` için listeleme ucu yok (404); yalnızca `/corporate-actions/{uuid}`. UUID, token
-  kontratının zincir üstü `Announcement` olayındaki `uri`'den gelir.
-- `/metadata/{ticker}` büyük/küçük harf duyarlı (`NVDA` → 404, `NVDAc` → 200); `prospectus_url` içerir.
-- Financial Datasets `/tokenized-stocks?ticker=NVDAc` anahtarsız çalışır (`shares_per_token` = Coinbase `multiplier`);
-  `/news` anahtarsız `402` döner.
+- **NAV/Chainlink reference field = `nav_price`** (+ `nav_price_updated_at`). Per Base docs: the total-return
+  reference value read from the Chainlink feed, not a live bid/ask. The feed runs 24/5, holds the last close
+  over weekends, and freezes during corporate actions.
+- **415** records total (default page 100 → `next_page_token`; `page_size=1000` returns all at once).
+  The "100 records" figure in `docs/research.md` is stale. **87 records have no `nav_price`** → the note shows `no_nav`.
+- No list endpoint for `/corporate-actions` (404); only `/corporate-actions/{uuid}`. The UUID comes from the
+  `uri` in the token contract's on-chain `Announcement` event.
+- `/metadata/{ticker}` is case-sensitive (`NVDA` → 404, `NVDAc` → 200); includes `prospectus_url`.
+- Financial Datasets `/tokenized-stocks?ticker=NVDAc` works without a key (`shares_per_token` = Coinbase
+  `multiplier`); `/news` returns `402` without a key.
 
-## Nasıl çalışır (`note NVDAc`)
+## How it works (`note NVDAc`)
 
-1. Coinbase listesinden `NVDAc` kaydı bulunur (sembol tam eşleşme veya kontrat adresi).
-2. NAV gap: `nav_price` alınır, yaşı hesaplanır; piyasa fiyatı Aerodrome'dan salt okunur okunur
-   (en derin USDC havuzu). Havuz yoksa/hepsi boşsa veya RPC'ye ulaşılamazsa `status=no_market_price`
-   ve nedeni `note` alanında. Uydurma fiyat kullanılmaz; demo için `--price-fixture`/`--stub-price`.
-3. Kanıt: dayanak ticker (`NVDA`) + şirket adıyla Google News RSS (son 7 gün), FD anahtarı varsa FD `/news`.
-   Tarihi, URL'si veya kaynağı olmayan öğe kabul edilmez; URL'ye göre tekilleştirilir.
-4. Puanlama: yaş (48 sa yarı ömür) × tekrar cezası (başlık Jaccard ≥ 0.6) = novelty;
-   olay türü (earnings, guidance, M&A, SEC/dava, temettü/split, yönetim, analist, fiyat hareketi)
-   × kaynak güvenilirliği × kanıt türü = impact.
-5. Not: Markdown + JSON, kaynak listesi (Coinbase API, BaseScan, haber URL'leri), uyarılar, ibare.
+1. The `NVDAc` record is found in the Coinbase list (exact symbol match or contract address).
+2. NAV gap: `nav_price` is taken and its age computed; the market price is read read-only from Aerodrome
+   (deepest USDC pool). If there is no pool / all are empty / the RPC is unreachable, `status=no_market_price`
+   with the reason in the `note` field. No fabricated prices; use `--price-fixture`/`--stub-price` for demos.
+3. Evidence: Google News RSS (last 7 days) by underlying ticker (`NVDA`) + company name, plus FD `/news`
+   if a key is set. Items without a date, URL, or source are rejected; deduped by URL.
+4. Scoring: age (48 h half-life) × duplicate penalty (title Jaccard ≥ 0.6) = novelty;
+   event type (earnings, guidance, M&A, SEC/legal, dividend/split, management, analyst, price move)
+   × source reliability × evidence kind = impact.
+5. Note: Markdown + JSON, source list (Coinbase API, BaseScan, news URLs), warnings, disclaimer.
 
-## 26 Kasım sonrası deploy adımları (henüz YAPILMADI)
+## Deploy steps after Nov 26 (NOT done yet)
 
-> Bunlar zincir üstü/ücretli adımlar; her biri ayrı onay gerektirir.
+> These are on-chain/paid steps; each requires separate approval.
 
-1. **Bankr hesabı + CLI**: `bankr login` (Bankr cüzdanı x402 gelirini alır). Builder Code'u ekle.
-2. **Proje iskeleti**: repo kökünde `bankr x402 init`, ardından `bankr x402 add stonk-note`
-   (scaffold `x402/stonk-note/index.ts` oluşturur) → içeriğini `x402/handler.ts` ile değiştir.
-   Hazır `bankr.x402.json`'u (fiyat `0.01` USDC, şema, etiketler) birleştir.
-3. **Gizli anahtarlar** (isteğe bağlı): `bankr x402 env set FINANCIAL_DATASETS_API_KEY=...`
-   (Google News RSS ticari kullanım koşulları nedeniyle ücretli üründe FD `/news`'e geçilmesi önerilir).
-4. **Yerel kontrol**: `cd x402 && npm test && npx tsc -p .`
+1. **Bankr account + CLI**: `bankr login` (the Bankr wallet receives x402 revenue). Add the Builder Code.
+2. **Project scaffold**: `bankr x402 init` at the repo root, then `bankr x402 add stonk-note`
+   (scaffolds `x402/stonk-note/index.ts`) → replace its contents with the prepared single-file bundle
+   `x402/stonk-note/index.ts` (already in this repo). Merge the ready `bankr.x402.json`
+   (price `0.01` USDC, schema, tags).
+3. **Secrets** (optional): `bankr x402 env set FINANCIAL_DATASETS_API_KEY=...`
+   (switching to FD `/news` for the paid product is recommended due to Google News RSS commercial-use terms).
+4. **Local check**: `cd x402 && npm test && npx tsc -p .`
 5. **Deploy**: `bankr x402 deploy` → `https://x402.bankr.bot/<wallet>/stonk-note`.
-6. **Doğrulama**: `curl -i ".../stonk-note?ticker=NVDAc"` → `402` beklenir;
-   `bankr x402 call ".../stonk-note?ticker=NVDAc"` ile ücretli çağrı (küçük USDC harcar — onay al).
-7. **Keşif**: marketplace listesi için Bankr'dan discovery etkinleştirmesi iste; X'te build-in-public paylaşımı.
+6. **Verify**: `curl -i ".../stonk-note?ticker=NVDAc"` → expect `402`;
+   paid call via `bankr x402 call ".../stonk-note?ticker=NVDAc"` (spends a small amount of USDC — get approval).
+7. **Discovery**: ask Bankr to enable marketplace listing; build-in-public post on X.
 
-## Bilinen eksikler / sonraki işler
+## Known gaps / next work
 
-- **Aerodrome fiyatı = spot orta fiyat**: işlem fiyatı değil. Havuzlar çok sığ olabilir (2026-11-23: NVDAc
-  $1k alışta ≈ +%12, satışta ≈ −%59 etki); not, %1 derinlik < $1k ise uyarı ekler. %1 derinlik CL'de aktif
-  tick likiditesiyle tahmindir (tick geçişi yok); gerçek etki için quoter sonuçlarına bakın.
-- **Yalnızca USDC çiftleri**: WETH/cbBTC vb. karşılıklı havuzlar ve diğer DEX'ler (Uniswap v3/v4) taranmıyor.
-- **TS handler'da quoter yok**: `x402/handler.ts` artık Aerodrome spot fiyatı + TVL + %1 derinlik okur
-  (`x402/aerodrome.ts`, salt okunur eth_call); $100/$1k quoter etkisi Python'da kalır.
-- **Kurumsal işlemler** yavaş: publicnode 50k blok sınırı yüzünden 14 gün ≈ 121 log isteği; tüm 415 token için toplu tarama/önbellek gerekli. TS handler'da henüz yok.
-- **Puanlayıcı sezgisel**: anahtar kelime tabanlı; yanlış pozitifler olabilir (ör. "Forecast 2027" → `guidance`). Yön/duygu analizi yok.
-- **Google News RSS**: bağlantılar `news.google.com` yönlendirmeleri; tam metin okunmuyor; ticari kullanım koşulları kısıtlı.
-- **FD**: anahtar yoksa yalnızca ücretsiz `/tokenized-stocks` kullanılır; kazanç/finansallar/insider kanıt kaynakları henüz bağlanmadı.
-- **TS handler** Python mantığının sadeleştirilmiş portu; iki puanlayıcı ileride tek kaynaktan üretilmeli.
-- Bellek içi önbellek sunucusuz ortamda istekler arası garanti değil.
+- **Aerodrome price = spot mid price**: not an executable price. Pools can be very shallow (2026-11-23: NVDAc
+  ≈ +12% impact on a $1k buy, ≈ −59% on a $1k sell); the note warns when 1% depth < $1k. 1% depth on CL is
+  estimated from active-tick liquidity (no tick crossing); see quoter results for real impact.
+- **USDC pairs only**: WETH/cbBTC etc. pairs and other DEXes (Uniswap v3/v4) are not scanned.
+- **No quoter in the TS handler**: `x402/handler.ts` now reads the Aerodrome spot price + TVL + 1% depth
+  (`x402/aerodrome.ts`, read-only eth_call); the $100/$1k quoter impact stays Python-only.
+- **Corporate actions** are slow: the publicnode 50k-block limit means 14 days ≈ 121 log requests; a bulk
+  scan/cache across all 415 tokens is needed. Not yet in the TS handler.
+- **Scorer is heuristic**: keyword-based; false positives possible (e.g. "Forecast 2027" → `guidance`).
+  No directional/sentiment analysis.
+- **Google News RSS**: links are `news.google.com` redirects; full text is not read; commercial-use terms are restrictive.
+- **FD**: without a key only the free `/tokenized-stocks` is used; earnings/financials/insider evidence sources are not wired yet.
+- **TS handler** is a simplified port of the Python logic; the two scorers should eventually be generated from one source.
+- In-memory cache is not guaranteed across requests in a serverless environment.
