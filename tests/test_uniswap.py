@@ -178,3 +178,122 @@ def test_gap_ok_end_to_end():
     assert g.market_price == pytest.approx(PRICE, rel=1e-6)
     if stock.nav_price:
         assert g.premium_pct == pytest.approx((PRICE - stock.nav_price) / stock.nav_price * 100, rel=1e-6)
+
+
+# --- QuoterV2 fiyat etkisi ---------------------------------------------------------
+
+QSEL = "quoteExactInputSingle((address,address,uint256,uint24,uint160))"
+
+
+def _quoter_calls(token: str, fee: int, price: float, buy_prices: dict, sell_prices: dict,
+                  dec_stock: int = 8) -> dict:
+    """QuoterV2 dönüşü: (amountOut, sqrtPriceX96After, ticksCrossed, gasEstimate) — 4 kelime."""
+    out = {}
+    for usd, bp in buy_prices.items():
+        buy_in = int(usd * 10 ** aero.USDC_DECIMALS)
+        data = uni.SEL[QSEL] + enc_address(USDC) + enc_address(token) + enc_int(buy_in) + enc_int(fee) + enc_int(0)
+        tok_out = int(usd / bp * 10 ** dec_stock)
+        out[f"{uni.QUOTER_V2.lower()}:{data}"] = "0x" + enc_int(tok_out) + enc_int(0) * 3
+    for usd, sp in sell_prices.items():
+        sell_in = int(usd / price * 10 ** dec_stock)
+        data = uni.SEL[QSEL] + enc_address(token) + enc_address(USDC) + enc_int(sell_in) + enc_int(fee) + enc_int(0)
+        usdc_out = int(sell_in / 10 ** dec_stock * sp * 10 ** aero.USDC_DECIMALS)
+        out[f"{uni.QUOTER_V2.lower()}:{data}"] = "0x" + enc_int(usdc_out) + enc_int(0) * 3
+    return out
+
+
+def _quoted_rpc() -> BaseRpc:
+    calls = _factory_calls(NVDA, {500: POOL_A, 3000: POOL_B})
+    calls.update(_pool_calls(POOL_A, NVDA, True, PRICE, liquidity=3 * 10 ** 18, fee=500, usdc_bal_usd=50_000))
+    calls.update(_pool_calls(POOL_B, NVDA, True, PRICE, liquidity=1 * 10 ** 18, fee=3000, usdc_bal_usd=50_000))
+    # En iyi havuz POOL_A (fee 500): $100 → ±%0.2, $1000 → ±%1.0 etki
+    calls.update(_quoter_calls(NVDA, 500, PRICE,
+                               buy_prices={100.0: 150.3, 1000.0: 151.5},
+                               sell_prices={100.0: 149.7, 1000.0: 148.5}))
+    return _rpc(calls)
+
+
+def test_quoter_selector_is_uint24_fee_not_tick_spacing():
+    # Uniswap v3 QuoterV2 fee (uint24) kullanır; Aerodrome Slipstream tickSpacing (int24) — seçiciler farklı olmalı
+    assert uni.SEL[QSEL] == sel(QSEL) == "0xc6a5026a"
+    assert uni.SEL[QSEL] != aero.SEL["quoteExactInputSingle((address,address,uint256,int24,uint160))"]
+
+
+def test_quoter_impact_math_and_shape():
+    q = uni.UniswapPriceSource(rpc=_quoted_rpc()).get_price(_stock())
+    assert q is not None
+    quotes = q.details["quotes"]  # cmd_gap etki sütunu bu şekli okur (Aerodrome ile aynı)
+    assert quotes["100"]["buy_impact_pct"] == pytest.approx(0.2, abs=0.01)
+    assert quotes["100"]["sell_impact_pct"] == pytest.approx(-0.2, abs=0.01)
+    assert quotes["1000"]["buy_impact_pct"] == pytest.approx(1.0, abs=0.01)
+    assert quotes["1000"]["sell_impact_pct"] == pytest.approx(-1.0, abs=0.01)
+    assert quotes["1000"]["buy_price"] == pytest.approx(151.5, rel=1e-6)
+    assert "$1.000 alış etkisi" in q.note
+
+
+def test_quoter_calldata_carries_pool_fee():
+    rpc = _quoted_rpc()
+    uni.UniswapPriceSource(rpc=rpc).get_price(_stock())
+    qcalls = [p["params"][0] for p in rpc.fake.log
+              if p["method"] == "eth_call" and p["params"][0]["to"].lower() == uni.QUOTER_V2.lower()]
+    assert len(qcalls) == 4  # 2 boyut × alış/satış
+    for c in qcalls:
+        assert c["data"].startswith(uni.SEL[QSEL])
+        assert enc_int(500) in c["data"]  # fee (uint24) kelimesi calldata'da
+
+
+def test_quoter_revert_keeps_spot_price():
+    # Quoter kaydı yok → revert; spot fiyat yine de dönmeli, etkiler None olmalı
+    q = uni.UniswapPriceSource(rpc=_two_pool_rpc()).get_price(_stock())
+    assert q is not None and q.price == pytest.approx(PRICE, rel=1e-6)
+    assert q.details["quotes"]["1000"]["buy_impact_pct"] is None
+
+
+# --- çapraz venue --------------------------------------------------------------------
+
+def test_cross_venue_divergence():
+    from stonk_scout.nav_gap import CrossVenuePriceSource, StubPriceSource
+    src = CrossVenuePriceSource({
+        "aerodrome": StubPriceSource({"NVDAc": 150.0}),
+        "uniswap": StubPriceSource({"NVDAc": 153.0}),
+    })
+    q = src.get_price(_stock())
+    assert q is not None and q.price == 150.0  # birincil: ilk kaynak
+    assert q.details["primary_venue"] == "aerodrome"
+    assert set(q.details["venues"]) == {"aerodrome", "uniswap"}
+    assert q.details["divergence_pct"] == pytest.approx(2.0)
+    assert "sapma" in q.note
+
+
+def test_cross_venue_falls_back_to_second():
+    from stonk_scout.nav_gap import CrossVenuePriceSource, StubPriceSource
+    src = CrossVenuePriceSource({
+        "aerodrome": StubPriceSource({}),
+        "uniswap": StubPriceSource({"NVDAc": 151.0}),
+    })
+    q = src.get_price(_stock())
+    assert q is not None and q.price == 151.0 and q.details["primary_venue"] == "uniswap"
+    assert "divergence_pct" not in q.details
+
+
+def test_cross_venue_none_when_all_missing():
+    from stonk_scout.nav_gap import CrossVenuePriceSource, StubPriceSource
+    src = CrossVenuePriceSource({"aerodrome": StubPriceSource({}), "uniswap": StubPriceSource({})})
+    assert src.get_price(_stock()) is None and "Hiçbir venue" in src.last_note
+
+
+# --- CLI seçimi ------------------------------------------------------------------------
+
+def test_cli_price_source_choices(monkeypatch):
+    from stonk_scout import cli
+    from stonk_scout.nav_gap import CrossVenuePriceSource
+    fake = _quoted_rpc()
+    monkeypatch.setattr(cli, "_rpc", lambda url: fake)
+    parser = cli.build_parser()
+    for choice, expect in [("uniswap", uni.UniswapPriceSource), ("cross", CrossVenuePriceSource)]:
+        args = parser.parse_args(["gap", "NVDAc", "--price-source", choice])
+        assert isinstance(cli._price_source(args, fd=None, symbol="NVDAc"), expect)
+    args = parser.parse_args(["gap", "NVDAc"])  # varsayılan aerodrome bozulmadı
+    assert args.price_source == "aerodrome"
+    from stonk_scout.nav_gap import AerodromePriceSource
+    assert isinstance(cli._price_source(args, fd=None, symbol="NVDAc"), AerodromePriceSource)

@@ -11,6 +11,14 @@ Fiyat: Uniswap v3 havuzu da Slipstream gibi konsantre likiditelidir;
 slot0().sqrtPriceX96 → aerodrome.price_from_sqrt ile token başına USD.
 Derinlik: aerodrome.cl_virtual_usdc + depth_for_move (x·y=k yaklaşık, TVL ile sınırlı).
 
+Fiyat etkisi: QuoterV2 (Base) 0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a
+(developers.uniswap.org Base Deployments sayfası, 2026-12-04 doğrulandı).
+quoteExactInputSingle struct'ı **fee (uint24)** kullanır; Aerodrome Slipstream
+quoter'ı tickSpacing (int24) kullanır — seçici ve encoding ayrıdır, karıştırma.
+Quoter yalnızca eth_call ile simüle edilir (kontrat swap deneyip revert eder;
+zincire hiçbir şey yazılmaz). Dönüş: (amountOut, sqrtPriceX96After,
+initializedTicksCrossed, gasEstimate) — ilk kelime amountOut.
+
 Havuz seçimi: aktif likiditesi (liquidity()) en yüksek kullanılabilir havuz;
 likiditesi 0 olan veya TVL'si eşiğin altındaki havuzlar elenir.
 Havuz yoksa/hepsi elenirse fiyat UYDURULMAZ: UniswapPriceSource None döner
@@ -22,13 +30,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from .aerodrome import (DEFAULT_MIN_TVL_USD, USDC_BASE, USDC_DECIMALS, PoolCandidate, PoolReading,
-                        cl_virtual_usdc, depth_for_move, price_from_sqrt)
+from .aerodrome import (DEFAULT_MIN_TVL_USD, QUOTE_SIZES_USD, USDC_BASE, USDC_DECIMALS, PoolCandidate, PoolReading,
+                        _impact, cl_virtual_usdc, depth_for_move, price_from_sqrt)
 from .nav_gap import PriceQuote, PriceSource
 from .rpc import BaseRpc, RpcError, dec_address, dec_uint, enc_address, enc_int, is_zero_address, to_signed, words
 from .stocks_client import TokenizedStock
 
 UNISWAP_V3_FACTORY = "0x33128a8fC17869897dcE68Ed026d694621f6FDfD"
+QUOTER_V2 = "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a"  # Uniswap v3 QuoterV2 (Base)
 FACTORY_LABEL = "uniswap-v3"
 # Uniswap v3 standart ücret kademeleri (1e6 = %100): %0.01, %0.05, %0.3, %1
 FEE_TIERS = (100, 500, 3000, 10000)
@@ -42,17 +51,21 @@ SEL = {
     "fee()": "0xddca3f43",
     "balanceOf(address)": "0x70a08231",
     "getPool(address,address,uint24)": "0x1698ee82",
+    # DİKKAT: fee uint24 (Aerodrome Slipstream'de int24 tickSpacing — farklı seçici)
+    "quoteExactInputSingle((address,address,uint256,uint24,uint160))": "0xc6a5026a",
 }
 
 
 class UniswapReader:
     def __init__(self, rpc: BaseRpc, usdc: str = USDC_BASE, factory: str = UNISWAP_V3_FACTORY,
-                 fee_tiers: tuple[int, ...] = FEE_TIERS, min_tvl_usd: float = DEFAULT_MIN_TVL_USD):
+                 fee_tiers: tuple[int, ...] = FEE_TIERS, min_tvl_usd: float = DEFAULT_MIN_TVL_USD,
+                 quoter: str = QUOTER_V2):
         self.rpc = rpc
         self.usdc = usdc
         self.factory = factory
         self.fee_tiers = tuple(fee_tiers)
         self.min_tvl_usd = min_tvl_usd
+        self.quoter = quoter
         self._decimals: dict[str, int] = {}
 
     # --- keşif --------------------------------------------------------------
@@ -119,7 +132,7 @@ class UniswapReader:
             reading.usable, reading.reject_reason = False, f"TVL {reading.tvl_usd:.2f} USD < eşik {self.min_tvl_usd:g}"
         return reading
 
-    def scan(self, token: str, dec_stock_fallback: Optional[int] = 8) -> tuple[list[PoolReading], dict]:
+    def scan(self, token: str, dec_stock_fallback: Optional[int] = 8, quote_best: bool = True) -> tuple[list[PoolReading], dict]:
         """Tüm ücret kademelerindeki USDC havuzlarını okur. Dönüş: (okumalar, meta{block, timestamp, errors})."""
         blk = self.rpc.latest_block()
         tag = hex(blk["number"])
@@ -130,8 +143,45 @@ class UniswapReader:
                 readings.append(self.read_pool(cand, token, dec_stock, block=tag))
             except RpcError as e:
                 errors.append(f"{cand.address}: {e}")
+        best = self.best(readings)
+        if quote_best and best is not None:
+            try:
+                best.quotes = self.quote(best, token, dec_stock, block=tag)
+            except RpcError as e:
+                errors.append(f"quoter {best.pool}: {e}")
         return readings, {"block": blk["number"], "timestamp": blk["timestamp"], "errors": errors,
                           "decimals": dec_stock}
+
+    # --- fiyat etkisi -------------------------------------------------------
+    def quote(self, reading: PoolReading, token: str, dec_stock: int, sizes=QUOTE_SIZES_USD,
+              block: str = "latest") -> dict:
+        """USD boyutlu alış (USDC→token) ve satış (token→USDC) için efektif fiyat + mid'e göre etki %.
+
+        QuoterV2.quoteExactInputSingle((tokenIn, tokenOut, amountIn, fee, sqrtPriceLimitX96))
+        eth_call ile simüle edilir. fee, havuzun ücret kademesidir (uint24; Aerodrome'daki
+        tickSpacing ile karıştırma). Dönüş şekli Aerodrome ile birebir aynı:
+        {"100": {"buy_price", "sell_price", "buy_impact_pct", "sell_impact_pct"}, "1000": {...}}"""
+        mid = reading.price_usd
+        if not mid:
+            return {}
+        sel = SEL["quoteExactInputSingle((address,address,uint256,uint24,uint160))"]
+        fee = int(reading.param)
+        calls, plan = [], []
+        for usd in sizes:
+            buy_in = int(usd * 10 ** USDC_DECIMALS)
+            sell_in = int(usd / mid * 10 ** dec_stock)
+            calls.append((self.quoter, sel + enc_address(self.usdc) + enc_address(token) + enc_int(buy_in) + enc_int(fee) + enc_int(0)))
+            calls.append((self.quoter, sel + enc_address(token) + enc_address(self.usdc) + enc_int(sell_in) + enc_int(fee) + enc_int(0)))
+            plan.append((usd, buy_in, sell_in))
+        res = self.rpc.eth_call_many(calls, block)
+        out: dict = {}
+        for k, (usd, buy_in, sell_in) in enumerate(plan):
+            b, sl = res[2 * k], res[2 * k + 1]
+            # QuoterV2 dönüşü: (amountOut, sqrtPriceX96After, ticksCrossed, gasEstimate) — ilk kelime amountOut
+            tok_out = dec_uint(b) / 10 ** dec_stock if isinstance(b, str) and len(b) >= 66 else None
+            usdc_out = dec_uint(sl) / 10 ** USDC_DECIMALS if isinstance(sl, str) and len(sl) >= 66 else None
+            out[f"{usd:g}"] = _impact(usd, mid, tok_out, usdc_out, sell_in / 10 ** dec_stock)
+        return out
 
     @staticmethod
     def best(readings: list[PoolReading]) -> Optional[PoolReading]:
@@ -190,11 +240,17 @@ class UniswapPriceSource(PriceSource):
             "selected": best.to_dict(), "alternatives": [r.to_dict() for r in others],
             "method": "slot0.sqrtPriceX96",
         }
+        details["quotes"] = best.quotes
+        q1k = best.quotes.get("1000") or {}
+        impact = ""
+        if q1k:
+            f = lambda v: f"{v:+.2f}%" if v is not None else "n/a"
+            impact = f" $1.000 alış etkisi {f(q1k.get('buy_impact_pct'))}, satış {f(q1k.get('sell_impact_pct'))};"
         return PriceQuote(
             price=float(best.price_usd), source=f"uniswap:{best.pool}", as_of=as_of,
             venue=f"Uniswap v3 {stock.symbol}/USDC (fee {best.param}{fee})",
             liquidity_usd=best.tvl_usd, depth_1pct_usd=best.depth_1pct_usd, details=details,
             note=(f"Uniswap v3 fee {best.param} havuzu {best.pool}; TVL ≈ ${best.tvl_usd:,.0f}, "
-                  f"%1 derinlik ≈ ${best.depth_1pct_usd:,.0f}; blok {meta['block']}. Havuz fiyatı spot orta fiyattır, "
+                  f"%1 derinlik ≈ ${best.depth_1pct_usd:,.0f};{impact} blok {meta['block']}. Havuz fiyatı spot orta fiyattır, "
                   f"işlem fiyatı (kayma/ücret) değildir."),
         )
