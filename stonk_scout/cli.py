@@ -24,8 +24,9 @@ from typing import Optional
 
 from .evidence import FinancialDatasetsClient, default_sources
 from .http import HttpClient, HttpError, TTLCache, default_cache_dir
-from .nav_gap import (AerodromePriceSource, FixturePriceSource, PriceSource, StubPriceSource,
+from .nav_gap import (AerodromePriceSource, CrossVenuePriceSource, FixturePriceSource, PriceSource, StubPriceSource,
                       UnderlyingImpliedPriceSource, compute_nav_gap)
+from .uniswap import UniswapPriceSource
 from .corporate_actions import DEFAULT_LOGS_RPC, block_at_time, recent_corporate_actions
 from .note import build_note
 from .rpc import DEFAULT_BASE_RPC, BaseRpc
@@ -51,6 +52,14 @@ def _price_source(args: argparse.Namespace, fd: FinancialDatasetsClient, symbol:
         return StubPriceSource({symbol or args.symbol: args.stub_price})
     if args.price_source == "aerodrome":
         return AerodromePriceSource(rpc_url=args.rpc_url, rpc=_rpc(args.rpc_url), min_tvl_usd=args.min_tvl)
+    if args.price_source == "uniswap":
+        return UniswapPriceSource(rpc_url=args.rpc_url, rpc=_rpc(args.rpc_url), min_tvl_usd=args.min_tvl)
+    if args.price_source == "cross":
+        rpc = _rpc(args.rpc_url)
+        return CrossVenuePriceSource({
+            "aerodrome": AerodromePriceSource(rpc_url=args.rpc_url, rpc=rpc, min_tvl_usd=args.min_tvl),
+            "uniswap": UniswapPriceSource(rpc_url=args.rpc_url, rpc=rpc, min_tvl_usd=args.min_tvl),
+        })
     if args.price_source == "underlying":
         return UnderlyingImpliedPriceSource(fd) if fd.has_key else None
     return None
@@ -125,6 +134,19 @@ def cmd_gap(args: argparse.Namespace) -> int:
         print(f"| {g.symbol} | {money(g.nav_price)} | {money(g.market_price)} | {g.label} | {usd0(g.market_liquidity_usd)} | "
               f"{usd0(g.market_depth_1pct_usd)} | {imp} | {pool} | {g.status} |")
     for g in rows:
+        det = g.market_details or {}
+        venues = det.get("venues") or {}
+        if len(venues) > 1 and g.nav_price:
+            parts = []
+            for name, v in venues.items():
+                gap_pct = (v["price"] - g.nav_price) / g.nav_price * 100
+                q = (v.get("quotes") or {}).get("1000") or {}
+                imp = f", $1k alış {pct(q.get('buy_impact_pct'))} / satış {pct(q.get('sell_impact_pct'))}" if q else ""
+                parts.append(f"{name} ${v['price']:,.4f} (gap {gap_pct:+.2f}%{imp})")
+            div = det.get("divergence_pct")
+            div_s = f"; venue sapması {div:+.2f}%" if div is not None else ""
+            print(f"- {g.symbol} çapraz venue: " + " · ".join(parts) + div_s)
+    for g in rows:
         if g.status != "ok" and g.note:
             print(f"- {g.symbol}: {g.note}")
     return 0
@@ -169,8 +191,8 @@ def cmd_actions(args: argparse.Namespace) -> int:
 
 
 def _add_price_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--price-source", choices=["aerodrome", "underlying", "none"], default="aerodrome",
-                   help="piyasa fiyatı kaynağı (varsayılan: aerodrome, salt okunur Base RPC)")
+    p.add_argument("--price-source", choices=["aerodrome", "uniswap", "cross", "underlying", "none"], default="aerodrome",
+                   help="piyasa fiyatı kaynağı (varsayılan: aerodrome; cross = Aerodrome + Uniswap yan yana, salt okunur Base RPC)")
     p.add_argument("--rpc-url", default=DEFAULT_BASE_RPC, help="Base JSON-RPC (varsayılan $STONK_SCOUT_BASE_RPC veya mainnet.base.org)")
     p.add_argument("--min-tvl", type=float, default=100.0, help="bu USD TVL'nin altındaki havuzları yok say")
     p.add_argument("--price-fixture", help="piyasa fiyatı için JSON fixture")

@@ -155,6 +155,67 @@ class AerodromePriceSource(PriceSource):
         )
 
 
+class CrossVenuePriceSource(PriceSource):
+    """Çapraz venue: birden çok kaynağı aynı koşuda çalıştırır (ör. Aerodrome + Uniswap).
+
+    Birincil fiyat, verilen sırada ilk fiyat dönen kaynağınkidir (varsayılan akışta
+    Aerodrome birincildir; mevcut tek-venue davranışı bozulmaz). Tüm venue'lerin
+    fiyatı/venue/likidite/etki bilgisi `details["venues"]` altında, iki venue de
+    fiyat verdiyse aralarındaki sapma `details["divergence_pct"]` olarak taşınır:
+    sapma_% = (ikinci_fiyat − birincil_fiyat) / birincil_fiyat × 100.
+    Hiçbir venue fiyat vermezse None döner → no_market_price (nedenler last_note'da)."""
+
+    name = "cross"
+
+    def __init__(self, sources: dict[str, PriceSource]):
+        if not sources:
+            raise ValueError("CrossVenuePriceSource en az bir kaynak ister")
+        self.sources = dict(sources)
+        self.last_note = ""
+        self.last_quotes: dict[str, PriceQuote] = {}
+
+    def get_price(self, stock: TokenizedStock) -> Optional[PriceQuote]:
+        self.last_note, self.last_quotes = "", {}
+        venues: dict[str, dict] = {}
+        missing: list[str] = []
+        primary_name: Optional[str] = None
+        primary: Optional[PriceQuote] = None
+        for name, src in self.sources.items():
+            q = src.get_price(stock)
+            if q is None:
+                missing.append(f"{name}: {getattr(src, 'last_note', '') or 'fiyat yok'}")
+                continue
+            self.last_quotes[name] = q
+            det = q.details or {}
+            venues[name] = {
+                "price": q.price, "source": q.source, "venue": q.venue,
+                "liquidity_usd": q.liquidity_usd, "depth_1pct_usd": q.depth_1pct_usd,
+                "pool": det.get("pool"), "quotes": det.get("quotes") or {},
+                "note": q.note,
+            }
+            if primary is None:
+                primary_name, primary = name, q
+        if primary is None:
+            self.last_note = "Hiçbir venue fiyat vermedi — " + "; ".join(missing)
+            return None
+        details = dict(primary.details or {})
+        details["venues"] = venues
+        details["primary_venue"] = primary_name
+        others = [v for n, v in venues.items() if n != primary_name]
+        if others:
+            details["divergence_pct"] = (others[0]["price"] - primary.price) / primary.price * 100.0
+        note = primary.note
+        if others:
+            parts = "; ".join(f"{n} ${v['price']:,.4f}" for n, v in venues.items())
+            note = (f"Çapraz venue: {parts}; sapma %{details['divergence_pct']:+.2f} "
+                    f"(birincil: {primary_name}). " + note)
+        return PriceQuote(
+            price=primary.price, source=primary.source, as_of=primary.as_of, venue=primary.venue,
+            is_stub=primary.is_stub, note=note, liquidity_usd=primary.liquidity_usd,
+            depth_1pct_usd=primary.depth_1pct_usd, details=details,
+        )
+
+
 class UnderlyingImpliedPriceSource(PriceSource):
     """Çapraz kontrol: dayanak hisse fiyatı (FD /prices/snapshot) × shares_per_token.
     Bu bir HAVUZ fiyatı değildir; NAV'ın tazeliğini sınamak için referanstır. FD anahtarı ister."""

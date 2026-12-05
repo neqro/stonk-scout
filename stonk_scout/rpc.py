@@ -14,6 +14,7 @@ toplu (batch) istek atar, `-32007` (hız sınırı) hatası alan alt istekleri b
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -122,7 +123,7 @@ class BaseRpc:
             if e.code == 429:
                 return {"error": {"code": 429, "message": "HTTP 429"}}
             raise RpcError(f"RPC HTTP {e.code}: {e.read()[:200]!r}") from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as e:
             raise RpcError(f"RPC ağ hatası: {e}") from None
 
     @staticmethod
@@ -150,7 +151,12 @@ class BaseRpc:
                     ids[self._id] = idx
                     m, p = calls[idx]
                     payload.append({"jsonrpc": "2.0", "id": self._id, "method": m, "params": p})
-                resp = self.transport(payload)
+                try:
+                    resp = self.transport(payload)
+                except RpcError:
+                    raise
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    raise RpcError(f"RPC ağ hatası: {e}") from None
                 if isinstance(resp, dict):  # sunucu toplu isteği tek hata olarak döndürdü
                     err = resp.get("error") or {}
                     if err.get("code") in RATE_LIMIT_CODES:
