@@ -3,7 +3,7 @@
   "currency": "USDC",
   "services": {
     "stonk-note": {
-      "description": "Dated, sourced research note for a Coinbase tokenized stock on Base (e.g. NVDAc): live NAV gap vs Aerodrome market price (premium/discount, pool TVL and 1% depth), news evidence scored for novelty + impact, Chainlink NAV reference. Not financial advice, research only.",
+      "description": "Dated, sourced research note for a Coinbase tokenized stock on Base (e.g. NVDAc): live cross-venue NAV gap vs Aerodrome and Uniswap v3 market prices (per-venue premium/discount, pool TVL, 1% depth, $100/$1k price impact, venue divergence), news evidence scored for novelty + impact, Chainlink NAV reference. Not financial advice, research only.",
       "price": "0.01",
       "methods": ["GET"],
       "category": "finance",
@@ -23,7 +23,7 @@
           "properties": {
             "generated_at": {"type": "string", "description": "ISO 8601 UTC"},
             "token": {"type": "object", "description": "Coinbase tokenized-stock record (contract, ISIN, multiplier, nav_price)"},
-            "nav_gap": {"type": "object", "description": "NAV vs Aerodrome market price premium/discount (read-only eth_call; status ok | no_nav | no_market_price)"},
+            "nav_gap": {"type": "object", "description": "NAV vs cross-venue (Aerodrome + Uniswap v3) market price premium/discount with per-venue prices, $100/$1k impact and venue divergence (read-only eth_call; status ok | no_nav | no_market_price)"},
             "evidence": {"type": "array", "description": "Dated, sourced items with novelty/impact/score"},
             "disclaimer": {"type": "string"}
           }

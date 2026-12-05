@@ -42,15 +42,15 @@ export const encInt = (v: number | bigint) => {
 };
 export const encBool = (b: boolean) => encInt(b ? 1 : 0);
 
-function words(hex: string): bigint[] {
+export function words(hex: string): bigint[] {
   const h = hex.replace(/^0x/, "");
   const out: bigint[] = [];
   for (let i = 0; i + 64 <= h.length; i += 64) out.push(BigInt("0x" + h.slice(i, i + 64)));
   return out;
 }
-const decUint = (hex: string) => words(hex)[0] ?? 0n;
-const decAddress = (hex: string) => "0x" + hex.replace(/^0x/, "").slice(-40);
-const isZeroAddress = (a: string) => /^0x0{40}$/i.test(a);
+export const decUint = (hex: string) => words(hex)[0] ?? 0n;
+export const decAddress = (hex: string) => "0x" + hex.replace(/^0x/, "").slice(-40);
+export const isZeroAddress = (a: string) => /^0x0{40}$/i.test(a);
 
 // --- fiyat matematiği (Python ile birebir) -----------------------------------
 export function priceFromSqrt(sqrtPriceX96: bigint, usdcIsToken0: boolean, decStock: number, decUsdc = USDC_DECIMALS): number {
@@ -79,7 +79,7 @@ export const depthForMove = (usdcReserve: number, move = 0.01) => usdcReserve * 
 // --- salt okunur RPC ----------------------------------------------------------
 type RpcResult = string | Error;
 
-async function rpcBatch(rpcUrl: string, calls: { method: string; params: unknown[] }[]): Promise<RpcResult[]> {
+export async function rpcBatch(rpcUrl: string, calls: { method: string; params: unknown[] }[]): Promise<RpcResult[]> {
   for (const c of calls) {
     if (!ALLOWED_METHODS.has(c.method)) throw new Error(`salt okunur ihlali: ${c.method} yasak`);
   }
@@ -100,7 +100,7 @@ async function rpcBatch(rpcUrl: string, calls: { method: string; params: unknown
   });
 }
 
-const ethCallMany = (rpcUrl: string, calls: [string, string][], block = "latest") =>
+export const ethCallMany = (rpcUrl: string, calls: [string, string][], block = "latest") =>
   rpcBatch(rpcUrl, calls.map(([to, data]) => ({ method: "eth_call", params: [{ to, data }, block] })));
 
 // --- okuyucu ------------------------------------------------------------------

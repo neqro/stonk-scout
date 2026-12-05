@@ -1,7 +1,7 @@
 /**
  * Stonk Scout — Bankr x402 Cloud servisi (stonk-note).
- * Tek dosya: handler.ts + aerodrome.ts birleştirildi (deploy artefaktı).
- * Kaynak: x402/handler.ts ve x402/aerodrome.ts — değişiklikleri orada yapıp burayı yenileyin.
+ * Tek dosya: handler.ts + aerodrome.ts + uniswap.ts birleştirildi (deploy artefaktı).
+ * Kaynak: x402/handler.ts, x402/aerodrome.ts ve x402/uniswap.ts — değişiklikleri orada yapıp burayı yenileyin.
  * Ödeme katmanını Bankr sarar; burada x402/cüzdan/imza kodu YOKTUR. Her zaman Response döner.
  * Ortam değişkenleri (isteğe bağlı): FINANCIAL_DATASETS_API_KEY, STONK_SCOUT_BASE_RPC
  */
@@ -276,13 +276,266 @@ class AerodromeReader {
 }
 
 /** Handler için kolay yol: hata durumunda fırlatmaz, null + neden döner. */
-export async function aerodromePrice(
+async function aerodromePrice(
   tokenAddress: string,
   decFallback = 8,
   rpcUrl: string = DEFAULT_BASE_RPC,
 ): Promise<{ quote: AerodromeQuote | null; note: string }> {
   try {
     return await new AerodromeReader(rpcUrl).quote(tokenAddress, decFallback);
+  } catch (e) {
+    return { quote: null, note: `Base RPC okunamadı (${String(e)}); piyasa fiyatı yok` };
+  }
+}
+
+// --- uniswap -----------------------------------------------------------------
+const UNISWAP_V3_FACTORY = "0x33128a8fC17869897dcE68Ed026d694621f6FDfD";
+const QUOTER_V2 = "0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a";
+const FACTORY_LABEL = "uniswap-v3";
+// Uniswap v3 standart ücret kademeleri (1e6 = %100): %0.01, %0.05, %0.3, %1
+const FEE_TIERS = [100, 500, 3000, 10000];
+const QUOTE_SIZES_USD = [100, 1000];
+
+const SEL_U = {
+  decimals: "0x313ce567",
+  token0: "0x0dfe1681",
+  token1: "0xd21220a7",
+  slot0: "0x3850c7bd",
+  liquidity: "0x1a686502",
+  fee: "0xddca3f43",
+  balanceOf: "0x70a08231",
+  getPool: "0x1698ee82", // getPool(address,address,uint24)
+  // DİKKAT: fee uint24 (Aerodrome Slipstream'de int24 tickSpacing — farklı seçici)
+  quoteExactInputSingle: "0xc6a5026a", // quoteExactInputSingle((address,address,uint256,uint24,uint160))
+} as const;
+
+// --- fiyat etkisi (Python aerodrome._impact ile birebir) ---------------------
+type ImpactQuote = {
+  buy_price: number | null;
+  sell_price: number | null;
+  buy_impact_pct: number | null;
+  sell_impact_pct: number | null;
+};
+
+function impact(usd: number, mid: number, tokOut: number | null, usdcOut: number | null, sellTok: number): ImpactQuote {
+  const buy = tokOut ? usd / tokOut : null;
+  const sell = usdcOut !== null && sellTok ? usdcOut / sellTok : null;
+  return {
+    buy_price: buy,
+    sell_price: sell,
+    buy_impact_pct: buy ? (buy / mid - 1) * 100 : null,
+    sell_impact_pct: sell !== null ? (sell / mid - 1) * 100 : null,
+  };
+}
+
+/** QuoterV2 çağrı verisi: seçici + (tokenIn, tokenOut, amountIn, fee uint24, sqrtPriceLimitX96=0). */
+function encodeQuoteCall(tokenIn: string, tokenOut: string, amountIn: bigint, fee: number): string {
+  return SEL_U.quoteExactInputSingle + encAddress(tokenIn) + encAddress(tokenOut) + encInt(amountIn) + encInt(fee) + encInt(0);
+}
+
+// --- okuyucu ------------------------------------------------------------------
+type UniswapPoolReading = {
+  pool: string;
+  fee: number;
+  priceUsd: number | null;
+  tvlUsd: number;
+  depth1pctUsd: number;
+  activeLiquidity: bigint;
+  usable: boolean;
+  rejectReason: string;
+  quotes: Record<string, ImpactQuote>;
+};
+
+type UniswapQuote = {
+  price: number;
+  pool: string;
+  fee: number;
+  tvlUsd: number;
+  depth1pctUsd: number;
+  quotes: Record<string, ImpactQuote>;
+  block: number;
+  timestamp: number;
+  note: string;
+};
+
+class UniswapReader {
+  private rpcUrl: string;
+  private minTvlUsd: number;
+  private usdc: string;
+  private factory: string;
+  private quoter: string;
+
+  constructor(
+    rpcUrl: string = DEFAULT_BASE_RPC,
+    minTvlUsd: number = DEFAULT_MIN_TVL_USD,
+    usdc: string = USDC_BASE,
+    factory: string = UNISWAP_V3_FACTORY,
+    quoter: string = QUOTER_V2,
+  ) {
+    this.rpcUrl = rpcUrl;
+    this.minTvlUsd = minTvlUsd;
+    this.usdc = usdc;
+    this.factory = factory;
+    this.quoter = quoter;
+  }
+
+  private async findPools(token: string): Promise<{ fee: number; address: string }[]> {
+    const res = await ethCallMany(
+      this.rpcUrl,
+      FEE_TIERS.map((fee) => [this.factory, SEL_U.getPool + encAddress(token) + encAddress(this.usdc) + encInt(fee)] as [string, string]),
+    );
+    return FEE_TIERS.flatMap((fee, i) => {
+      const r = res[i];
+      if (typeof r !== "string" || r.length < 66) return [];
+      const addr = decAddress(r);
+      return isZeroAddress(addr) ? [] : [{ fee, address: addr }];
+    });
+  }
+
+  private async readPool(
+    cand: { fee: number; address: string },
+    token: string,
+    decStock: number,
+    block: string,
+  ): Promise<UniswapPoolReading> {
+    const p = cand.address;
+    const bal = (who: string) => SEL_U.balanceOf + encAddress(who);
+    const calls: [string, string][] = [
+      [p, SEL_U.token0], [p, SEL_U.token1], [this.usdc, bal(p)], [token, bal(p)],
+      [p, SEL_U.slot0], [p, SEL_U.liquidity], [p, SEL_U.fee],
+    ];
+    const r = await ethCallMany(this.rpcUrl, calls, block);
+    for (const x of r.slice(0, 4)) if (x instanceof Error) throw x;
+    const t0 = decAddress(r[0] as string).toLowerCase();
+    const t1 = decAddress(r[1] as string).toLowerCase();
+    const pair = new Set([t0, t1]);
+    if (!pair.has(token.toLowerCase()) || !pair.has(this.usdc.toLowerCase())) {
+      throw new Error(`havuz ${p} token çifti beklenmedik: ${t0}/${t1}`);
+    }
+    const usdcIsToken0 = t0 === this.usdc.toLowerCase();
+    const usdcBal = Number(decUint(r[2] as string)) / 10 ** USDC_DECIMALS;
+    const tokBal = Number(decUint(r[3] as string)) / 10 ** decStock;
+    if (r[4] instanceof Error || r[5] instanceof Error) throw (r[4] instanceof Error ? r[4] : r[5]) as Error;
+    const w = words(r[4] as string);
+    const sqrtp = w[0] ?? 0n;
+    const liq = decUint(r[5] as string);
+    const price = sqrtp ? priceFromSqrt(sqrtp, usdcIsToken0, decStock) : null;
+    const tvl = usdcBal + tokBal * (price ?? 0);
+    const depth = Math.min(depthForMove(clVirtualUsdc(liq, sqrtp, usdcIsToken0)), tvl);
+    let reading: UniswapPoolReading = {
+      pool: p, fee: cand.fee, priceUsd: price, tvlUsd: tvl, depth1pctUsd: depth,
+      activeLiquidity: liq, usable: true, rejectReason: "", quotes: {},
+    };
+    if (liq === 0n) reading = { ...reading, usable: false, rejectReason: "aktif likidite 0 (fiyat aralık dışı/boş havuz)" };
+    if (reading.usable && reading.tvlUsd < this.minTvlUsd) {
+      reading = { ...reading, usable: false, rejectReason: `TVL ${reading.tvlUsd.toFixed(2)} USD < eşik ${this.minTvlUsd}` };
+    }
+    return reading;
+  }
+
+  /** USD boyutlu alış (USDC→token) ve satış (token→USDC) için efektif fiyat + mid'e göre etki %.
+   *  QuoterV2 yalnızca eth_call ile simüle edilir; zincire hiçbir şey yazılmaz. */
+  async quoteImpact(
+    reading: UniswapPoolReading,
+    token: string,
+    decStock: number,
+    block: string,
+    sizes: number[] = QUOTE_SIZES_USD,
+  ): Promise<Record<string, ImpactQuote>> {
+    const mid = reading.priceUsd;
+    if (!mid) return {};
+    const calls: [string, string][] = [];
+    const plan: { usd: number; buyIn: bigint; sellIn: bigint }[] = [];
+    for (const usd of sizes) {
+      const buyIn = BigInt(Math.round(usd * 10 ** USDC_DECIMALS));
+      const sellIn = BigInt(Math.round((usd / mid) * 10 ** decStock));
+      calls.push([this.quoter, encodeQuoteCall(this.usdc, token, buyIn, reading.fee)]);
+      calls.push([this.quoter, encodeQuoteCall(token, this.usdc, sellIn, reading.fee)]);
+      plan.push({ usd, buyIn, sellIn });
+    }
+    const res = await ethCallMany(this.rpcUrl, calls, block);
+    const out: Record<string, ImpactQuote> = {};
+    plan.forEach(({ usd, sellIn }, k) => {
+      const b = res[2 * k], sl = res[2 * k + 1];
+      // QuoterV2 dönüşü: (amountOut, sqrtPriceX96After, ticksCrossed, gasEstimate) — ilk kelime amountOut
+      const tokOut = typeof b === "string" && b.length >= 66 ? Number(decUint(b)) / 10 ** decStock : null;
+      const usdcOut = typeof sl === "string" && sl.length >= 66 ? Number(decUint(sl)) / 10 ** USDC_DECIMALS : null;
+      out[String(usd)] = impact(usd, mid, tokOut, usdcOut, Number(sellIn) / 10 ** decStock);
+    });
+    return out;
+  }
+
+  static best(readings: UniswapPoolReading[]): UniswapPoolReading | null {
+    const usable = readings.filter((x) => x.usable && x.priceUsd);
+    if (!usable.length) return null;
+    return usable.sort((a, b) =>
+      (b.activeLiquidity > a.activeLiquidity ? 1 : b.activeLiquidity < a.activeLiquidity ? -1 : 0) ||
+      b.depth1pctUsd - a.depth1pctUsd || b.tvlUsd - a.tvlUsd)[0];
+  }
+
+  /** Aktif likiditesi en yüksek kullanılabilir USDC havuzundan fiyat; yoksa null + neden. */
+  async quote(token: string, decFallback = 8): Promise<{ quote: UniswapQuote | null; note: string }> {
+    const [blkRes] = await rpcBatch(this.rpcUrl, [{ method: "eth_getBlockByNumber", params: ["latest", false] }]);
+    if (blkRes instanceof Error) throw blkRes;
+    const blk = JSON.parse(JSON.stringify(blkRes)) as unknown as { number: string; timestamp: string };
+    const blockNum = parseInt(blk.number, 16);
+    const timestamp = parseInt(blk.timestamp, 16);
+    const tag = blk.number;
+
+    let decStock = decFallback;
+    const [decRes] = await ethCallMany(this.rpcUrl, [[token, SEL_U.decimals]], tag);
+    if (typeof decRes === "string" && decRes.length >= 66) decStock = Number(decUint(decRes));
+
+    const readings: UniswapPoolReading[] = [];
+    const errors: string[] = [];
+    for (const cand of await this.findPools(token)) {
+      try {
+        readings.push(await this.readPool(cand, token, decStock, tag));
+      } catch (e) {
+        errors.push(`${cand.address}: ${String(e)}`);
+      }
+    }
+    const best = UniswapReader.best(readings);
+    if (!best) {
+      const why = readings.length
+        ? `Uniswap v3 USDC havuzları kullanılamaz durumda: ` +
+          readings.map((x) => `${x.pool} (fee ${x.fee}): ${x.rejectReason}`).join("; ")
+        : "Uniswap v3'te bu token için USDC havuzu bulunamadı";
+      return { quote: null, note: why + (errors.length ? " · RPC hataları: " + errors.join("; ") : "") };
+    }
+    try {
+      best.quotes = await this.quoteImpact(best, token, decStock, tag);
+    } catch (e) {
+      errors.push(`quoter ${best.pool}: ${String(e)}`);
+    }
+    const q1k = best.quotes["1000"];
+    const f = (v: number | null | undefined) => (v === null || v === undefined ? "n/a" : `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`);
+    const impactNote = q1k ? ` $1.000 alış etkisi ${f(q1k.buy_impact_pct)}, satış ${f(q1k.sell_impact_pct)};` : "";
+    return {
+      quote: {
+        price: best.priceUsd as number,
+        pool: best.pool,
+        fee: best.fee,
+        tvlUsd: best.tvlUsd,
+        depth1pctUsd: best.depth1pctUsd,
+        quotes: best.quotes,
+        block: blockNum,
+        timestamp,
+        note: `Uniswap v3 fee ${best.fee} havuzu ${best.pool}; TVL ≈ $${Math.round(best.tvlUsd).toLocaleString("en-US")}, %1 derinlik ≈ $${Math.round(best.depth1pctUsd).toLocaleString("en-US")};${impactNote} blok ${blockNum}. Havuz fiyatı spot orta fiyattır, işlem fiyatı (kayma/ücret) değildir.`,
+      },
+      note: errors.length ? "RPC hataları: " + errors.join("; ") : "",
+    };
+  }
+}
+
+/** Handler için kolay yol: hata durumunda fırlatmaz, null + neden döner. */
+async function uniswapPrice(
+  tokenAddress: string,
+  decFallback = 8,
+  rpcUrl: string = DEFAULT_BASE_RPC,
+): Promise<{ quote: UniswapQuote | null; note: string }> {
+  try {
+    return await new UniswapReader(rpcUrl).quote(tokenAddress, decFallback);
   } catch (e) {
     return { quote: null, note: `Base RPC okunamadı (${String(e)}); piyasa fiyatı yok` };
   }
@@ -300,12 +553,14 @@ export async function aerodromePrice(
  * Python paketinin (stonk_scout) mantığının hafif bir TypeScript portu:
  *   GET ?ticker=NVDAc[&format=md|json][&days=7]
  *   → Coinbase Tokenized Stocks API (anahtarsız) + Google News RSS + (varsa) FD /news
- *   → NAV gap (piyasa fiyatı: Aerodrome USDC havuzu, salt okunur eth_call; bkz. aerodrome.ts)
+ *   → NAV gap (piyasa fiyatı: Aerodrome + Uniswap v3 USDC havuzları, çapraz venue;
+ *     salt okunur eth_call; bkz. aerodrome.ts, uniswap.ts)
  *   → puanlanmış, tarihli, kaynaklı not + "Not financial advice, research only".
  *
  * Ortam değişkenleri (isteğe bağlı): FINANCIAL_DATASETS_API_KEY, STONK_SCOUT_BASE_RPC
  * Yerel deneme: `node --experimental-strip-types x402/local_test.ts`
  */
+
 
 const CB_URL = "https://api.coinbase.com/v1/tokenized-stocks";
 const FD_URL = "https://api.financialdatasets.ai";
@@ -443,6 +698,33 @@ export function score(items: Evidence[], nowMs: number): Scored[] {
   return out.sort((a, b) => b.score - a.score);
 }
 
+type VenueEntry = {
+  price: number;
+  premium_pct: number;
+  tvl: number;
+  depth_1pct: number;
+  impact_100: ImpactQuote | null;
+  impact_1000: ImpactQuote | null;
+  pool: string;
+  source: string;
+};
+
+const pct2 = (price: number, nav: number) => Math.round(((price - nav) / nav) * 100 * 100) / 100;
+
+function venueEntry(q: AerodromeQuote | UniswapQuote, nav: number, source: string): VenueEntry {
+  const quotes = (q as UniswapQuote).quotes ?? {};
+  return {
+    price: q.price,
+    premium_pct: pct2(q.price, nav),
+    tvl: q.tvlUsd,
+    depth_1pct: q.depth1pctUsd,
+    impact_100: quotes["100"] ?? null,
+    impact_1000: quotes["1000"] ?? null,
+    pool: q.pool,
+    source,
+  };
+}
+
 async function navGap(t: Token, nowMs: number) {
   const nav = t.nav_price ?? null;
   const at = t.nav_price_updated_at ?? null;
@@ -455,18 +737,45 @@ async function navGap(t: Token, nowMs: number) {
   };
   if (nav === null) return { ...base, market_price: null, premium_pct: null, status: "no_nav", market_note: "API bu token için nav_price vermiyor" };
   const rpcUrl = (globalThis as any).process?.env?.STONK_SCOUT_BASE_RPC || DEFAULT_BASE_RPC;
-  const { quote, note } = await aerodromePrice(t.contract_address, 8, rpcUrl);
-  if (!quote) return { ...base, market_price: null, premium_pct: null, status: "no_market_price", market_note: note };
+  // Çapraz venue: Aerodrome + Uniswap paralel; tek venue hatası notu düşürmez.
+  // Birincil fiyat ilk cevap veren venue'nindir (Aerodrome öncelikli; mevcut davranış korunur).
+  const [aRes, uRes] = await Promise.allSettled([
+    aerodromePrice(t.contract_address, 8, rpcUrl),
+    uniswapPrice(t.contract_address, 8, rpcUrl),
+  ]);
+  const a = aRes.status === "fulfilled" ? aRes.value : { quote: null, note: String(aRes.reason) };
+  const u = uRes.status === "fulfilled" ? uRes.value : { quote: null, note: String(uRes.reason) };
+  const venues: Record<string, VenueEntry> = {};
+  if (a.quote) venues.aerodrome = venueEntry(a.quote, nav, `aerodrome:${a.quote.pool}`);
+  if (u.quote) venues.uniswap = venueEntry(u.quote, nav, `uniswap:${u.quote.pool}`);
+  const primary = a.quote ?? u.quote;
+  if (!primary) {
+    return {
+      ...base, market_price: null, premium_pct: null, status: "no_market_price",
+      market_note: `Hiçbir venue fiyat vermedi — aerodrome: ${a.note}; uniswap: ${u.note}`,
+      venues, venue_divergence_pct: null,
+    };
+  }
+  const primaryName = a.quote ? "aerodrome" : "uniswap";
+  const other = primaryName === "aerodrome" ? u.quote : a.quote;
+  const divergence = other ? Math.round(((other.price - primary.price) / primary.price) * 100 * 100) / 100 : null;
+  let note = primary.note;
+  if (other && divergence !== null) {
+    const parts = Object.entries(venues).map(([n, v]) => `${n} $${v.price.toFixed(4)}`).join("; ");
+    note = `Çapraz venue: ${parts}; sapma %${divergence >= 0 ? "+" : ""}${divergence.toFixed(2)} (birincil: ${primaryName}). ` + note;
+  }
   return {
     ...base,
-    market_price: quote.price,
-    market_source: `aerodrome:${quote.pool}`,
-    market_as_of: new Date(quote.timestamp * 1000).toISOString(),
-    market_liquidity_usd: quote.tvlUsd,
-    market_depth_1pct_usd: quote.depth1pctUsd,
-    premium_pct: Math.round(((quote.price - nav) / nav) * 100 * 100) / 100,
+    market_price: primary.price,
+    market_source: `${primaryName}:${primary.pool}`,
+    market_as_of: new Date(primary.timestamp * 1000).toISOString(),
+    market_liquidity_usd: primary.tvlUsd,
+    market_depth_1pct_usd: primary.depth1pctUsd,
+    premium_pct: pct2(primary.price, nav),
     status: "ok",
-    market_note: quote.note,
+    market_note: note,
+    venues,
+    venue_divergence_pct: divergence,
   };
 }
 
@@ -478,7 +787,10 @@ function toMarkdown(note: any): string {
     `# ${t.symbol} — ${t.name}: araştırma notu`, "", `> **${DISCLAIMER}**`, "",
     `- Oluşturulma: ${note.generated_at}`,
     `- Dayanak: ${t.underlying_ticker} · ISIN ${t.isin ?? "—"} · Kontrat \`${t.contract_address}\``,
-    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Piyasa: ${g.market_price ?? "—"} · Prim/iskonto: ${g.premium_pct === null || g.premium_pct === undefined ? `n/a (${g.status})` : `${g.premium_pct > 0 ? "+" : ""}${g.premium_pct}%`}`, "",
+    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Piyasa: ${g.market_price ?? "—"} · Prim/iskonto: ${g.premium_pct === null || g.premium_pct === undefined ? `n/a (${g.status})` : `${g.premium_pct > 0 ? "+" : ""}${g.premium_pct}%`}`,
+    ...(g.venues?.aerodrome && g.venues?.uniswap
+      ? [`- Çapraz venue: Aerodrome $${g.venues.aerodrome.price.toFixed(4)} (${g.venues.aerodrome.premium_pct > 0 ? "+" : ""}${g.venues.aerodrome.premium_pct}%) · Uniswap $${g.venues.uniswap.price.toFixed(4)} (${g.venues.uniswap.premium_pct > 0 ? "+" : ""}${g.venues.uniswap.premium_pct}%) · sapma ${g.venue_divergence_pct > 0 ? "+" : ""}${g.venue_divergence_pct}%`]
+      : []), "",
     "| # | Tarih (UTC) | Başlık | Kaynak | Puan | Etiketler |", "|---|---|---|---|---|---|", ...rows, "",
     ...note.warnings.map((w: string) => `- ⚠️ ${w}`), "", `_${DISCLAIMER}_`,
   ].join("\n");

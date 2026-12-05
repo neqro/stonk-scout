@@ -9,14 +9,16 @@
  * Python paketinin (stonk_scout) mantığının hafif bir TypeScript portu:
  *   GET ?ticker=NVDAc[&format=md|json][&days=7]
  *   → Coinbase Tokenized Stocks API (anahtarsız) + Google News RSS + (varsa) FD /news
- *   → NAV gap (piyasa fiyatı: Aerodrome USDC havuzu, salt okunur eth_call; bkz. aerodrome.ts)
+ *   → NAV gap (piyasa fiyatı: Aerodrome + Uniswap v3 USDC havuzları, çapraz venue;
+ *     salt okunur eth_call; bkz. aerodrome.ts, uniswap.ts)
  *   → puanlanmış, tarihli, kaynaklı not + "Not financial advice, research only".
  *
  * Ortam değişkenleri (isteğe bağlı): FINANCIAL_DATASETS_API_KEY, STONK_SCOUT_BASE_RPC
  * Yerel deneme: `node --experimental-strip-types x402/local_test.ts`
  */
 
-import { aerodromePrice, DEFAULT_BASE_RPC } from "./aerodrome.ts";
+import { aerodromePrice, DEFAULT_BASE_RPC, type AerodromeQuote } from "./aerodrome.ts";
+import { uniswapPrice, type UniswapQuote, type ImpactQuote } from "./uniswap.ts";
 
 const CB_URL = "https://api.coinbase.com/v1/tokenized-stocks";
 const FD_URL = "https://api.financialdatasets.ai";
@@ -154,6 +156,33 @@ export function score(items: Evidence[], nowMs: number): Scored[] {
   return out.sort((a, b) => b.score - a.score);
 }
 
+type VenueEntry = {
+  price: number;
+  premium_pct: number;
+  tvl: number;
+  depth_1pct: number;
+  impact_100: ImpactQuote | null;
+  impact_1000: ImpactQuote | null;
+  pool: string;
+  source: string;
+};
+
+const pct2 = (price: number, nav: number) => Math.round(((price - nav) / nav) * 100 * 100) / 100;
+
+function venueEntry(q: AerodromeQuote | UniswapQuote, nav: number, source: string): VenueEntry {
+  const quotes = (q as UniswapQuote).quotes ?? {};
+  return {
+    price: q.price,
+    premium_pct: pct2(q.price, nav),
+    tvl: q.tvlUsd,
+    depth_1pct: q.depth1pctUsd,
+    impact_100: quotes["100"] ?? null,
+    impact_1000: quotes["1000"] ?? null,
+    pool: q.pool,
+    source,
+  };
+}
+
 async function navGap(t: Token, nowMs: number) {
   const nav = t.nav_price ?? null;
   const at = t.nav_price_updated_at ?? null;
@@ -166,18 +195,45 @@ async function navGap(t: Token, nowMs: number) {
   };
   if (nav === null) return { ...base, market_price: null, premium_pct: null, status: "no_nav", market_note: "API bu token için nav_price vermiyor" };
   const rpcUrl = (globalThis as any).process?.env?.STONK_SCOUT_BASE_RPC || DEFAULT_BASE_RPC;
-  const { quote, note } = await aerodromePrice(t.contract_address, 8, rpcUrl);
-  if (!quote) return { ...base, market_price: null, premium_pct: null, status: "no_market_price", market_note: note };
+  // Çapraz venue: Aerodrome + Uniswap paralel; tek venue hatası notu düşürmez.
+  // Birincil fiyat ilk cevap veren venue'nindir (Aerodrome öncelikli; mevcut davranış korunur).
+  const [aRes, uRes] = await Promise.allSettled([
+    aerodromePrice(t.contract_address, 8, rpcUrl),
+    uniswapPrice(t.contract_address, 8, rpcUrl),
+  ]);
+  const a = aRes.status === "fulfilled" ? aRes.value : { quote: null, note: String(aRes.reason) };
+  const u = uRes.status === "fulfilled" ? uRes.value : { quote: null, note: String(uRes.reason) };
+  const venues: Record<string, VenueEntry> = {};
+  if (a.quote) venues.aerodrome = venueEntry(a.quote, nav, `aerodrome:${a.quote.pool}`);
+  if (u.quote) venues.uniswap = venueEntry(u.quote, nav, `uniswap:${u.quote.pool}`);
+  const primary = a.quote ?? u.quote;
+  if (!primary) {
+    return {
+      ...base, market_price: null, premium_pct: null, status: "no_market_price",
+      market_note: `Hiçbir venue fiyat vermedi — aerodrome: ${a.note}; uniswap: ${u.note}`,
+      venues, venue_divergence_pct: null,
+    };
+  }
+  const primaryName = a.quote ? "aerodrome" : "uniswap";
+  const other = primaryName === "aerodrome" ? u.quote : a.quote;
+  const divergence = other ? Math.round(((other.price - primary.price) / primary.price) * 100 * 100) / 100 : null;
+  let note = primary.note;
+  if (other && divergence !== null) {
+    const parts = Object.entries(venues).map(([n, v]) => `${n} $${v.price.toFixed(4)}`).join("; ");
+    note = `Çapraz venue: ${parts}; sapma %${divergence >= 0 ? "+" : ""}${divergence.toFixed(2)} (birincil: ${primaryName}). ` + note;
+  }
   return {
     ...base,
-    market_price: quote.price,
-    market_source: `aerodrome:${quote.pool}`,
-    market_as_of: new Date(quote.timestamp * 1000).toISOString(),
-    market_liquidity_usd: quote.tvlUsd,
-    market_depth_1pct_usd: quote.depth1pctUsd,
-    premium_pct: Math.round(((quote.price - nav) / nav) * 100 * 100) / 100,
+    market_price: primary.price,
+    market_source: `${primaryName}:${primary.pool}`,
+    market_as_of: new Date(primary.timestamp * 1000).toISOString(),
+    market_liquidity_usd: primary.tvlUsd,
+    market_depth_1pct_usd: primary.depth1pctUsd,
+    premium_pct: pct2(primary.price, nav),
     status: "ok",
-    market_note: quote.note,
+    market_note: note,
+    venues,
+    venue_divergence_pct: divergence,
   };
 }
 
@@ -189,7 +245,10 @@ function toMarkdown(note: any): string {
     `# ${t.symbol} — ${t.name}: araştırma notu`, "", `> **${DISCLAIMER}**`, "",
     `- Oluşturulma: ${note.generated_at}`,
     `- Dayanak: ${t.underlying_ticker} · ISIN ${t.isin ?? "—"} · Kontrat \`${t.contract_address}\``,
-    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Piyasa: ${g.market_price ?? "—"} · Prim/iskonto: ${g.premium_pct === null || g.premium_pct === undefined ? `n/a (${g.status})` : `${g.premium_pct > 0 ? "+" : ""}${g.premium_pct}%`}`, "",
+    `- NAV: ${g.nav_price ?? "—"} (güncelleme ${g.nav_updated_at ?? "—"}) · Piyasa: ${g.market_price ?? "—"} · Prim/iskonto: ${g.premium_pct === null || g.premium_pct === undefined ? `n/a (${g.status})` : `${g.premium_pct > 0 ? "+" : ""}${g.premium_pct}%`}`,
+    ...(g.venues?.aerodrome && g.venues?.uniswap
+      ? [`- Çapraz venue: Aerodrome $${g.venues.aerodrome.price.toFixed(4)} (${g.venues.aerodrome.premium_pct > 0 ? "+" : ""}${g.venues.aerodrome.premium_pct}%) · Uniswap $${g.venues.uniswap.price.toFixed(4)} (${g.venues.uniswap.premium_pct > 0 ? "+" : ""}${g.venues.uniswap.premium_pct}%) · sapma ${g.venue_divergence_pct > 0 ? "+" : ""}${g.venue_divergence_pct}%`]
+      : []), "",
     "| # | Tarih (UTC) | Başlık | Kaynak | Puan | Etiketler |", "|---|---|---|---|---|---|", ...rows, "",
     ...note.warnings.map((w: string) => `- ⚠️ ${w}`), "", `_${DISCLAIMER}_`,
   ].join("\n");
