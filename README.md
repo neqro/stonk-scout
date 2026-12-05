@@ -65,7 +65,8 @@ Optional environment variables:
 
  x402/handler.ts — TypeScript port of the same flow for Bankr x402 Cloud (Request → Response)
  x402/aerodrome.ts — dependency-free TS port of aerodrome.py (read-only eth_call)
- x402/stonk-note/index.ts — single-file deploy bundle (handler + aerodrome inlined)
+ x402/uniswap.ts — dependency-free TS port of uniswap.py (Uniswap v3 + QuoterV2, read-only eth_call)
+ x402/stonk-note/index.ts — single-file deploy bundle (handler + aerodrome + uniswap inlined)
  bankr.x402.json — service config draft (price 0.01 USDC, schema)
 ```
 
@@ -78,12 +79,13 @@ Optional environment variables:
 | `stonk_scout/nav_gap.py` | `premium_% = (market − NAV) / NAV × 100`; NAV staleness check (default 72 h); `PriceSource` ABC + `StubPriceSource`, `FixturePriceSource`, `AerodromePriceSource` (default; spot price of the deepest Aerodrome USDC pool + TVL, 1% depth, $100/$1k buy/sell impact), `UnderlyingImpliedPriceSource`. |
 | `stonk_scout/rpc.py` | Read-only JSON-RPC client (method whitelist, batched requests, retry on `-32007` rate limit) + hand-rolled ABI encode/decode. |
 | `stonk_scout/aerodrome.py` | Pool discovery (`getPool` × 3 Slipstream factories × all tick spacings + v2 volatile/stable), `slot0`/`liquidity`/`getReserves`/`balanceOf` reads, decimal-adjusted price, empty-pool elimination, quoter simulation. |
+| `stonk_scout/uniswap.py` | Uniswap v3 price source (Base): pool discovery across 4 fee tiers, `slot0` spot price + active liquidity, QuoterV2 `quoteExactInputSingle` $100/$1k impact (`QUOTER_V2 = 0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a`, selector `0xc6a5026a`). Read-only `eth_call`, hand-rolled ABI, no SDK. Added during ETHGlobal Agentic Markets (Dec 3–5, PR #5). |
 | `stonk_scout/corporate_actions.py` | Read-only scan of the token contract's `Announcement(address indexed,string id,string description,string uri)` logs in 50k-block chunks; start block found by binary search on timestamp; merges announcements sharing a UUID, reads status + multiplier before/after from `/corporate-actions/{uuid}`. A pending action adds a warning to the note. |
 | `stonk_scout/scorer.py` | Deterministic heuristic score: `score = 0.4·novelty + 0.6·impact`. |
 | `stonk_scout/note.py` | `ResearchNote` → Markdown/JSON (schema `stonk_scout.note/v1`), source list, warnings, disclaimer. |
-| `stonk_scout/cli.py` | `note <SYM> [--dry-run] [--format md\|json] [--out DIR] [--price-source aerodrome\|underlying\|none] [--rpc-url] [--min-tvl] [--actions-days N] [--logs-rpc]`, `gap <SYM…>`, `actions <SYM…> [--days N]`, `list` |
+| `stonk_scout/cli.py` | `note <SYM> [--dry-run] [--format md\|json] [--out DIR] [--price-source aerodrome\|uniswap\|cross\|underlying\|none] [--rpc-url] [--min-tvl] [--actions-days N] [--logs-rpc]`, `gap <SYM…>`, `actions <SYM…> [--days N]`, `list` |
 | `x402/handler.ts` | Bankr x402 Cloud handler draft (`?ticker=NVDAc&format=json\|md&days=7`). **Not deployed.** |
-| `tests/` | 88 pytest tests (corporate actions: recorded GOOGLc dividend logs `fixtures/logs_googl_announcement.json` + `FakeLogsTransport`); all HTTP via `FakeHttp`, all RPC via `FakeRpcTransport` (recorded 2026-11-23 from Base mainnet, `fixtures/rpc_aerodrome.json`), `socket` blocked. Selectors re-verified in tests with a pure-Python keccak256. |
+| `tests/` | 116 pytest tests (88 pre-hackathon + 28 Uniswap/quoter/cross-venue; corporate actions: recorded GOOGLc dividend logs `fixtures/logs_googl_announcement.json` + `FakeLogsTransport`); all HTTP via `FakeHttp`, all RPC via `FakeRpcTransport` (recorded from Base mainnet, `fixtures/rpc_aerodrome.json`), `socket` blocked. Selectors re-verified in tests with a pure-Python keccak256. |
 
 ### Verified on-chain facts (2026-11-23, read-only eth_call)
 
@@ -97,6 +99,13 @@ Optional environment variables:
 - Aerodrome factories: v2 `0x420DD381b31aEf6683db6B902084cB0FFECe40Da`; Slipstream `0x5e7BB104…809A` (initial),
   `0xaDe65c38…716a` (gauge caps), `0xf8f2eB49…61Ef` (gauges v3; all stock pools are here, mostly tick spacing 10).
   Source: github.com/aerodrome-finance/contracts and /slipstream READMEs.
+- Uniswap v3 on Base (verified 2026-12-03…05, read-only eth_call): factory
+  `0x33128a8fC17869897dcE68Ed026d694621f6FDfD`, QuoterV2 `0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a`.
+  NVDAc/USDC fee-3000 pool `0x60661b315553eb81872deea9a66d567cf0ccd33b` is the liquid venue (~$109k TVL on 3 Dec).
+  Cross-venue check 4 Dec: NVDAc Aerodrome $143.3653 (−0.03% vs NAV) vs Uniswap $143.6066 (+0.14%);
+  $1k impact ±0.4% on Uniswap vs +7.77%/−59.54% on Aerodrome. Code: `stonk_scout/uniswap.py`
+  (`UniswapPriceSource`, `UniswapReader`), `CrossVenuePriceSource` in `stonk_scout/nav_gap.py`,
+  TS port in `x402/uniswap.ts` + `x402/handler.ts` (`venues`, `venue_divergence_pct`).
 
 ### Corporate-action events (2026-11-24, read-only eth_getLogs)
 
@@ -159,9 +168,12 @@ Optional environment variables:
 - **Aerodrome price = spot mid price**: not an executable price. Pools can be very shallow (2026-11-23: NVDAc
   ≈ +12% impact on a $1k buy, ≈ −59% on a $1k sell); the note warns when 1% depth < $1k. 1% depth on CL is
   estimated from active-tick liquidity (no tick crossing); see quoter results for real impact.
-- **USDC pairs only**: WETH/cbBTC etc. pairs and other DEXes (Uniswap v3/v4) are not scanned.
-- **No quoter in the TS handler**: `x402/handler.ts` now reads the Aerodrome spot price + TVL + 1% depth
-  (`x402/aerodrome.ts`, read-only eth_call); the $100/$1k quoter impact stays Python-only.
+- **USDC pairs only**: WETH/cbBTC etc. pairs are not scanned. Uniswap v3 is scanned (Dec 2026);
+  v4 pools are discovered where they exist, but no live tokenized-stock/USDC v4 pool was found yet
+  (TSLAc has no live Uniswap pool at all — the source reports "no price", never a stale one).
+- **TS quoter coverage**: `x402/handler.ts` reads Aerodrome spot price + TVL + 1% depth
+  (`x402/aerodrome.ts`) and Uniswap spot + QuoterV2 $100/$1k impact (`x402/uniswap.ts`), both
+  read-only eth_call; the Aerodrome $100/$1k quoter impact stays Python-only.
 - **Corporate actions** are slow: the publicnode 50k-block limit means 14 days ≈ 121 log requests; a bulk
   scan/cache across all 415 tokens is needed. Not yet in the TS handler.
 - **Scorer is heuristic**: keyword-based; false positives possible (e.g. "Forecast 2027" → `guidance`).
